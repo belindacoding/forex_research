@@ -83,12 +83,19 @@ ShutdownTerminal=1
 11. Wine 9.14 被 MT5 标记 unstable（建议 Wine 10）。M2.5 验收的 5 次重复运行
     测试是最终裁决；若不确定性出现，按规格退回 Windows VM。
 
-## M2.5 剩余工作
+## M2.5 验收状态
 
-⚠️ **当前状态 = 环境风险裁决通过，非里程碑验收**（Codex 审查 2026-07-25
-确认此点）：SmokeTest 的 OnTick 为空，参考交易 EA、结构化决策/成交序列
-输出、runner、5 次字节一致性测试都未实现，build 也未固定。以下清单
-完成前不得声称 M2.5 验收。
+**四条验收标准（PROJECT_SPEC §10 M2.5）已全部满足，待人工验收确认**：
+
+1. ✅ 参考 EA（伦敦 15:00 开多、持 1 小时）在导入 tick 上完成
+   编译 → 回测 → 结构化决策/成交序列 全自动流水线（headless 无点击）
+2. ✅ 环境确定性：5 次重复运行逐字节一致（下方清单第 3 项）→ Wine 合格
+3. ✅ tick 确认为导入数据（回放 251,494 = 导入当日 tick 数，Model=4）
+4. ✅ 本阶段不要求 Python 比对（M6 交付）
+
+注意事项：build 无法固定（LiveUpdate），已由 runner 记录并在运行中
+变化时判结论无效；确定性结论限 build 6061 + Wine 9.14 组合，终端升级
+后需重跑 `determinism --runs 5`（约 8 分钟）。
 
 - [x] 参考 EA `tools/mt5/CrucibleRef.mq5`（固定 UTC 时刻开多、持有 1 小时）——
       结构化决策/成交序列写 `FILE_COMMON`（整数量化域 §7.3.9）。实测
@@ -98,7 +105,11 @@ ShutdownTerminal=1
 - [x] `tools/mt5_runner.py determinism`：N 次重复运行 + sha256 比对 +
       meta（build/ex5 哈希/每次输出哈希）；FILE_COMMON 落点
       `drive_c/users/<u>/AppData/Roaming/MetaQuotes/Terminal/Common/Files`
-- [ ] 环境确定性验收：`determinism --runs 5` 全一致（结果见 meta.json）
+- [x] 环境确定性验收 **通过（2026-07-25）**：`determinism --runs 5`，
+      decisions=9217288fd394… / trades=b35ccc3b3113… 五次逐字节一致，
+      build 6061 全程未变，ex5 sha256=8bb0c2922cf9499a…——**Wine 环境
+      获得 parity 资格**（PROJECT_SPEC §10 M2.5），meta 存
+      `<prefix>/drive_c/crucible/determinism/meta.json`
 - [ ] tick 导入的完整月份/多月支持与时区声明（Dukascopy=UTC；server tz 由
       配置声明，见 §7.9）
 - [ ] Python↔MT5 语义对齐留档：MT5 tester 的 IOC 市价按当前 tick 对侧报价
