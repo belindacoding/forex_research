@@ -6,7 +6,11 @@
 
 `https://github.com/belindacoding/forex_research`（私有）
 
-## 已应用的 main 分支保护（2026-07-25，经 gh api 配置）
+## 目标 main 分支保护配置（待 GitHub Pro 升级后经 gh api 应用）
+
+> **状态 2026-07-25**：仓库已 push，但分支保护被 GitHub 免费版拒绝
+> （私有仓库需 Pro）。已决定升级 Pro；升级完成前，服务端保护**未生效**，
+> 铁律 1 暂时只有本地 hook + ECR 纪律支撑。升级后按下表重新应用并验收。
 
 | 设置 | 值 | 效果 |
 |---|---|---|
@@ -38,6 +42,7 @@
 
 ## 验收记录
 
-- [x] 2026-07-25 直接 push main 被远端拒绝（required status check 缺失）
-- [x] 2026-07-25 CI `check` 任务在 push/PR 上运行
+- [ ] GitHub Pro 升级完成，保护配置 API 应用成功
+- [ ] 直接 push main 被远端拒绝（required status check 缺失）
+- [ ] CI `check` 任务在 push/PR 上运行
 - [ ] 首个触及 engine/ 的 PR 验证 protected-paths 标记（待 M1 首个 PR）
