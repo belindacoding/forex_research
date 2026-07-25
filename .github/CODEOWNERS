@@ -1,16 +1,17 @@
-# 受保护路径 —— 触及即需 code owner 批准才能合并。
-# ⚠️ 把 @GITHUB-OWNER 替换为你的 GitHub 用户名，并在分支保护中勾选
-#    "Require review from Code Owners"（见 docs/github-branch-protection.md）。
-/engine/            @GITHUB-OWNER
-/data/              @GITHUB-OWNER
-/symbols/           @GITHUB-OWNER
-/mql5/include/      @GITHUB-OWNER
-/tools/             @GITHUB-OWNER
-/ledger/            @GITHUB-OWNER
-/.github/           @GITHUB-OWNER
-/.githooks/         @GITHUB-OWNER
-/Makefile           @GITHUB-OWNER
-/pyproject.toml     @GITHUB-OWNER
-/uv.lock            @GITHUB-OWNER
-/CLAUDE.md          @GITHUB-OWNER
-/PROJECT_SPEC.md    @GITHUB-OWNER
+# 受保护路径清单。当前为单账号仓库，code owner review 暂未强制
+# （自己无法 approve 自己的 PR，强制即死锁）；实际强制机制见
+# docs/github-branch-protection.md。若将来为 agent 配独立机器账号，
+# 在分支保护中勾选 "Require review from Code Owners" 即可让本文件生效。
+/engine/            @belindacoding
+/data/              @belindacoding
+/symbols/           @belindacoding
+/mql5/include/      @belindacoding
+/tools/             @belindacoding
+/ledger/            @belindacoding
+/.github/           @belindacoding
+/.githooks/         @belindacoding
+/Makefile           @belindacoding
+/pyproject.toml     @belindacoding
+/uv.lock            @belindacoding
+/CLAUDE.md          @belindacoding
+/PROJECT_SPEC.md    @belindacoding

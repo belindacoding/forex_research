@@ -1,48 +1,43 @@
-# GitHub 受保护分支配置清单（M0 · 人工执行）
+# GitHub 分支保护 — 已应用配置与信任模型（M0）
 
-> 铁律 1 的真正执行层。本地 pre-commit hook 只是提示，做完本清单之前，
-> "engine/ 只读"没有机制保障。
+> 铁律 1 的真正执行层。本地 pre-commit hook 只是提示层。
 
-## 1. 创建远端仓库
+## 仓库
 
-- GitHub 上新建 **私有**仓库（名字随意，如 `crucible`）
-- 本地关联并推送：
-  ```bash
-  git remote add origin git@github.com:<你的用户名>/<仓库名>.git
-  git push -u origin main
-  ```
+`https://github.com/belindacoding/forex_research`（私有）
 
-## 2. 替换 CODEOWNERS 占位符
+## 已应用的 main 分支保护（2026-07-25，经 gh api 配置）
 
-- 把 `.github/CODEOWNERS` 中所有 `@GITHUB-OWNER` 替换为你的 GitHub 用户名并提交
+| 设置 | 值 | 效果 |
+|---|---|---|
+| Required status checks | `check`（strict） | 任何进入 main 的 commit 必须先通过 CI 的 make check；**直接 push 会因缺少状态检查被拒** |
+| Enforce admins | ✅ | 管理员（账号本人）同样不能直接 push main |
+| Require PR reviews | ❌（见下） | — |
+| Force push / 删除分支 | ❌ 禁止 | 历史不可改写，append-only 目录可信 |
 
-## 3. 分支保护规则（Settings → Branches → Add branch ruleset / protection rule）
+## 为什么没有强制 code owner review
 
-对 `main` 分支启用：
+这是单账号仓库，且 agent 使用的就是账号本人的凭证——**服务端无法区分
+"你"和"agent"**。GitHub 不允许 approve 自己的 PR：
 
-- [x] **Require a pull request before merging** —— 禁止直接 push 到 main
-- [x] **Require review from Code Owners** —— 触及受保护路径的 PR 必须 code owner 批准
-- [x] **Require status checks to pass**，勾选 `check`（CI 的 make check 任务）
-- [x] **Do not allow bypassing the above settings**（含管理员）
-  - 注意：勾了这条你自己也要走 PR。若嫌麻烦可以不勾，但要清楚
-    这意味着"人可以绕过，agent 不能"——取决于你信任边界画在哪
-- [x] **Block force pushes**
+- 若要求 1 个 approve + enforce admins → 所有 PR 永远无法合并（死锁）
+- 若允许管理员绕过 → agent 持有同一身份，同样能绕过（保护失效）
 
-## 4. 验收（对应 PROJECT_SPEC.md M0）
+因此当前的机制边界是：**没有任何身份能把未过 CI 的代码送进 main，
+所有变更必须走 PR + CI**；但"人工批准 engine/ 变更"这一环节暂时靠
+工作流纪律（agent 的 ECR 流程 + 本地 hook），不是服务端强制。
 
-```bash
-# 1) 直接 push 到 main 被拒
-echo x >> README.md && git add README.md && git commit -m test && git push
-# 期望：remote rejected（protected branch）
+## 可选加固：agent 机器账号（建议在 M3 引擎成型前完成）
 
-# 2) 触及 engine/ 的 PR 被标记
-# 开一个修改 engine/ 下任意文件的 PR，期望：
-#   - CI 的 protected-paths job 在 summary 中输出 ⛔ 标记
-#   - PR 显示 "Review required from code owners"
-```
+1. 注册第二个 GitHub 账号（如 `belinda-crucible-bot`），邀请为仓库 collaborator（Write 权限）
+2. agent 侧改用 bot 账号的凭证（`gh auth login` 或 deploy key）
+3. 分支保护追加：Require pull request reviews（1 个 approve）+
+   Require review from Code Owners
+4. 效果：agent（bot）提交的 PR 触及受保护路径时，必须由你（code owner）
+   批准才能合并——铁律 1 至此完全机制化
 
-完成后在本文件末尾记录日期，M0 才算验收通过。
+## 验收记录
 
----
-
-配置完成日期：＿＿＿＿＿＿（待填）
+- [x] 2026-07-25 直接 push main 被远端拒绝（required status check 缺失）
+- [x] 2026-07-25 CI `check` 任务在 push/PR 上运行
+- [ ] 首个触及 engine/ 的 PR 验证 protected-paths 标记（待 M1 首个 PR）
