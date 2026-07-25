@@ -1,0 +1,14 @@
+{
+ "files": {
+  "curated/ticks/XAUUSD/2010/03.parquet": {
+   "blake3": "3357338d2b27d5a39a4a605f9da9b7352584b9bb81d9e48b3c4718a7c89a82c1",
+   "size": 633721
+  },
+  "curated/ticks/XAUUSD/2024/01.parquet": {
+   "blake3": "455a15420b8eaca858b0b05ac1e5e6b64292fcf3aedf3bf8dd80e076017474b3",
+   "size": 3254013
+  }
+ },
+ "manifest_hash": "939fed606249cfaad9726fbfed6589b7bbdb9915f007ea5665c63ef5228b1c32",
+ "version": 1
+}
