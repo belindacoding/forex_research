@@ -1,0 +1,265 @@
+"""M3 成交语义手算答案测试（PROJECT_SPEC.md §7.3 / §10 M3 验收）。
+
+覆盖：下一 tick 成交、Bid/Ask 侧、tick 顺序决定 SL/TP、stop 单 gap 穿越、
+手数取整、min_lot 拒单、stops_level 拒单、周三/周五三倍 swap、滑点、
+partial close、freeze_level、swap 未核实守卫。
+（SL/TP 同 bar 悲观规则属 S3 向量化层，随该层交付时补测。）
+
+所有期望值均为手算，注释给出算式。合成规格：tick_size=0.01、
+tick_value=1 USD/tick/lot、1R=100 USD。
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from engine.backtest import (
+    Close, Modify, Open, RiskConfig, ScheduledIntent, Tick, TickExecutor,
+)
+from engine.cost import CostConfig, CostModel
+from engine.registry import SymbolSpec
+
+
+def _ms(*args) -> int:
+    return int(datetime(*args, tzinfo=UTC).timestamp() * 1000)
+
+
+def _spec(**over) -> SymbolSpec:
+    base = {
+        "symbol": "TEST", "asset_class": "metal",
+        "base_ccy": "XAU", "quote_ccy": "USD", "profit_ccy": "USD", "margin_ccy": "USD",
+        "tick_size": 0.01, "tick_value": 1.0, "contract_size": 100,
+        "min_lot": 0.01, "lot_step": 0.01, "max_lot": 100.0,
+        "stops_level_points": 0, "freeze_level_points": 0,
+        "filling_modes": ["IOC"], "account_margin_mode": "hedging",
+        "swap": {"mode": "points", "long": -10.0, "short": 5.0,
+                 "triple_day": "wednesday",
+                 "charge_time": "17:00 America/New_York"},
+        "spec_valid_from": "2026-01-01", "broker_aliases": {"ftmo": "TEST"},
+        "sessions": [], "structural_events": [], "regime_breaks": [],
+        "data_sources": {"tick": {"provider": "dukascopy", "symbol": "TEST",
+                                  "start": "2020-01-01"}},
+        "market_structure_doc": "docs/market-structure/test.md",
+    }
+    base.update(over)
+    return SymbolSpec.model_validate(base)
+
+
+def _executor(spec=None, commission=0.0, slippage_k=None, sigma=0.0) -> TickExecutor:
+    spec = spec or _spec()
+    cost = CostModel(
+        CostConfig(commission_per_side_usd_per_lot=commission,
+                   slippage_k=slippage_k or {"market": 0.0, "stop": 0.0}),
+        swap=spec.swap, tick_value=spec.tick_value, tick_size=spec.tick_size)
+    return TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), sigma_ticks=sigma)
+
+
+T0 = _ms(2026, 7, 21, 10, 0)  # 周二 10:00 UTC（盘中）
+LONG = Open(direction=1, size_r=1.0, sl_price=1999.00, tp_price=None, tag="t1")
+
+
+# ---------- §7.3.1 决策时点：下一 tick 成交 ----------
+
+def test_fill_at_first_tick_after_decision_not_at_close():
+    ticks = [
+        Tick(T0,          2000.00, 2000.05),   # 决策时刻的 tick（bar t 收盘）——不可成交
+        Tick(T0 + 1000,   2000.10, 2000.15),   # 生效 tick
+    ]
+    res = _executor().run(ticks, [ScheduledIntent(T0, LONG)])
+    [pos] = res.open_positions
+    assert pos.open_ticks == 200015        # 按下一 tick 的 Ask 2000.15，绝不是 2000.05
+    assert res.decisions[0].ts_utc_ms == T0 + 1000
+
+
+# ---------- §7.3.2 报价侧 + 手算 PnL/佣金 ----------
+
+def test_bid_ask_sides_and_hand_computed_pnl():
+    ticks = [
+        Tick(T0,        2000.00, 2000.05),
+        Tick(T0 + 1000, 2000.00, 2000.05),   # 开仓：Ask 2000.05
+        Tick(T0 + 2000, 2000.20, 2000.25),   # 平仓：Bid 2000.20
+    ]
+    sched = [ScheduledIntent(T0, LONG), ScheduledIntent(T0 + 1000, Close("t1"))]
+    res = _executor(commission=3.5).run(ticks, sched)
+    [tr] = res.trades
+    # 手数：risk=100 USD / (dist_sl=105 ticks × 1 USD) = 0.952… → floor 0.95 lot
+    assert tr.volume_steps == 95
+    assert tr.open_price_ticks == 200005 and tr.close_price_ticks == 200020
+    # PnL = +15 ticks × 1 USD × 0.95 lot = 14.25 USD
+    assert tr.pnl_micro_usd == 14_250_000
+    # 佣金 = 3.5 × 2 侧 × 0.95 = 6.65 USD
+    assert tr.commission_micro_usd == 6_650_000
+    assert tr.swap_micro_usd == 0          # 日内
+
+
+def test_short_uses_bid_open_ask_close():
+    short = Open(direction=-1, size_r=1.0, sl_price=2001.05, tp_price=None, tag="s1")
+    ticks = [
+        Tick(T0,        2000.00, 2000.05),
+        Tick(T0 + 1000, 2000.00, 2000.05),   # 开空：Bid 2000.00
+        Tick(T0 + 2000, 1999.80, 1999.85),   # 平空：Ask 1999.85
+    ]
+    sched = [ScheduledIntent(T0, short), ScheduledIntent(T0 + 1000, Close("s1"))]
+    [tr] = _executor().run(ticks, sched).trades
+    assert tr.open_price_ticks == 200000 and tr.close_price_ticks == 199985
+    # dist_sl = 105 ticks → 0.95 lot；PnL = +15 ticks × 0.95 = 14.25
+    assert tr.pnl_micro_usd == 14_250_000
+
+
+# ---------- §7.3.3 tick 顺序决定 SL/TP ----------
+
+def test_sl_tp_resolved_by_real_tick_order():
+    both = Open(direction=1, size_r=1.0, sl_price=1999.00, tp_price=2001.00, tag="t1")
+    open_ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)]
+    sl_first = open_ticks + [Tick(T0 + 2000, 1999.00, 1999.05),
+                             Tick(T0 + 3000, 2001.00, 2001.05)]
+    tp_first = open_ticks + [Tick(T0 + 2000, 2001.00, 2001.05),
+                             Tick(T0 + 3000, 1999.00, 1999.05)]
+    sched = [ScheduledIntent(T0, both)]
+    tr_sl = _executor().run(sl_first, sched).trades[0]
+    tr_tp = _executor().run(tp_first, sched).trades[0]
+    assert tr_sl.close_price_ticks == 199900     # 先触 SL
+    assert tr_tp.close_price_ticks == 200100     # 先触 TP（limit 价成交）
+
+
+# ---------- §7.3.4 stop 单 gap 穿越 ----------
+
+def test_stop_gapped_through_fills_at_post_gap_price():
+    ticks = [
+        Tick(T0,        2000.00, 2000.05),
+        Tick(T0 + 1000, 2000.00, 2000.05),        # 开仓
+        Tick(T0 + 2000, 1995.00, 1995.05),        # gap 穿越 SL=1999.00
+    ]
+    [tr] = _executor().run(ticks, [ScheduledIntent(T0, LONG)]).trades
+    assert tr.close_price_ticks == 199500          # gap 后第一个 Bid，不是 199900
+    # 亏损 = −505 ticks × 0.95 lot = −479.75 USD（SL 未提供保护）
+    assert tr.pnl_micro_usd == -479_750_000
+
+
+def test_stop_slippage_worsens_fill():
+    ticks = [
+        Tick(T0,        2000.00, 2000.05),
+        Tick(T0 + 1000, 2000.00, 2000.05),
+        Tick(T0 + 2000, 1999.00, 1999.05),        # 恰触 SL
+    ]
+    ex = _executor(slippage_k={"market": 0.0, "stop": 2.0}, sigma=3.0)
+    [tr] = ex.run(ticks, [ScheduledIntent(T0, LONG)]).trades
+    assert tr.close_price_ticks == 199900 - 6      # ceil(2.0×3)=6 tick 不利滑点
+
+
+# ---------- §7.3.5 取整与拒单 ----------
+
+def test_lot_floor_rounding():
+    res = _executor().run(
+        [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+        [ScheduledIntent(T0, LONG)])
+    assert res.open_positions[0].steps == 95       # 0.9523 → 0.95，向下取整
+
+
+def test_below_min_lot_rejected():
+    tiny = Open(direction=1, size_r=0.001, sl_price=1999.00, tp_price=None, tag="t1")
+    res = _executor().run(
+        [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+        [ScheduledIntent(T0, tiny)])
+    [d] = res.decisions
+    assert d.action == "reject" and d.reject_reason == "below_min_lot"
+    assert not res.open_positions                  # 被拒 Intent 仍进决策序列
+
+
+def test_stops_level_rejected():
+    spec = _spec(stops_level_points=50)
+    near = Open(direction=1, size_r=1.0, sl_price=2000.00, tp_price=None, tag="t1")
+    res = _executor(spec).run(                     # SL 距 Ask 仅 5 ticks < 50
+        [Tick(T0, 1999.95, 2000.05), Tick(T0 + 1000, 1999.95, 2000.05)],
+        [ScheduledIntent(T0, near)])
+    [d] = res.decisions
+    assert d.action == "reject" and d.reject_reason == "stops_level"
+
+
+def test_duplicate_and_unknown_tag_rejected():
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05),
+             Tick(T0 + 2000, 2000.00, 2000.05)]
+    sched = [ScheduledIntent(T0, LONG), ScheduledIntent(T0 + 1000, LONG),
+             ScheduledIntent(T0 + 1000, Close("nope"))]
+    res = _executor().run(ticks, sched)
+    reasons = [d.reject_reason for d in res.decisions if d.action == "reject"]
+    assert reasons == ["duplicate_tag", "unknown_tag"]
+
+
+# ---------- §7.3.8 swap：三倍日来自配置 ----------
+
+def test_triple_swap_wednesday():
+    # 周二 12:00 ET 开，周四 12:00 ET 平：跨周二（1×）与周三（3×）计提
+    open_ts, close_ts = _ms(2026, 7, 21, 16), _ms(2026, 7, 23, 16)
+    ticks = [Tick(open_ts - 1000, 2000.00, 2000.05),
+             Tick(open_ts, 2000.00, 2000.05),
+             Tick(close_ts, 2000.00, 2000.05)]
+    sched = [ScheduledIntent(open_ts - 1000, LONG),
+             ScheduledIntent(open_ts, Close("t1"))]
+    [tr] = _executor().run(ticks, sched).trades
+    # swap = −10 points × 1 USD × 0.95 lot × (1 + 3×1) = −38.00 USD
+    assert tr.swap_micro_usd == -38_000_000
+
+
+def test_triple_swap_friday_config_weekend_skipped():
+    spec = _spec(swap={"mode": "points", "long": -10.0, "short": 5.0,
+                       "triple_day": "friday",
+                       "charge_time": "17:00 America/New_York"})
+    # 周四 12:00 ET 开，下周一 12:00 ET 平：周四 1×、周五 3×，周末无计提
+    open_ts, close_ts = _ms(2026, 7, 23, 16), _ms(2026, 7, 27, 16)
+    ticks = [Tick(open_ts - 1000, 2000.00, 2000.05),
+             Tick(open_ts, 2000.00, 2000.05),
+             Tick(close_ts, 2000.00, 2000.05)]
+    sched = [ScheduledIntent(open_ts - 1000, LONG),
+             ScheduledIntent(open_ts, Close("t1"))]
+    [tr] = _executor(spec).run(ticks, sched).trades
+    assert tr.swap_micro_usd == -38_000_000        # 同样 4 个 night-unit
+
+
+def test_unverified_swap_blocks_overnight_but_allows_intraday():
+    spec = _spec(swap={"mode": "points", "long": None, "short": None,
+                       "triple_day": None,
+                       "charge_time": "17:00 America/New_York"})
+    ex = _executor(spec)
+    # 日内：合法，swap=0
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05),
+             Tick(T0 + 2000, 2000.10, 2000.15)]
+    sched = [ScheduledIntent(T0, LONG), ScheduledIntent(T0 + 1000, Close("t1"))]
+    assert ex.run(ticks, sched).trades[0].swap_micro_usd == 0
+    # 跨计提时点：拒绝猜测（§11 禁令 11）
+    with pytest.raises(ValueError, match="未核实"):
+        ex.cost.swap_usd(1, 1.0, _ms(2026, 7, 21, 16), _ms(2026, 7, 23, 16))
+
+
+# ---------- partial close / modify / freeze ----------
+
+def test_partial_close_floors_to_lot_step():
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05),
+             Tick(T0 + 2000, 2000.20, 2000.25)]
+    sched = [ScheduledIntent(T0, LONG),
+             ScheduledIntent(T0 + 1000, Close("t1", fraction=0.5))]
+    res = _executor().run(ticks, sched)
+    assert res.trades[0].volume_steps == 47        # floor(0.95×0.5=0.475)
+    assert res.open_positions[0].steps == 48
+
+
+def test_modify_then_trigger_at_new_sl():
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05),
+             Tick(T0 + 2000, 2000.00, 2000.05),    # modify 生效
+             Tick(T0 + 3000, 1999.50, 1999.55)]    # 新 SL=1999.60 触发
+    sched = [ScheduledIntent(T0, LONG),
+             ScheduledIntent(T0 + 1000, Modify("t1", sl_price=1999.60, tp_price=None))]
+    [tr] = _executor().run(ticks, sched).trades
+    assert tr.sl_price_ticks == 199960
+    assert tr.close_price_ticks == 199950          # gap 过新 SL，按 Bid
+
+
+def test_freeze_level_blocks_modify():
+    spec = _spec(freeze_level_points=50)
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05),
+             Tick(T0 + 2000, 2000.00, 2000.05)]
+    sched = [ScheduledIntent(T0, LONG),
+             ScheduledIntent(T0 + 1000, Modify("t1", sl_price=1999.80, tp_price=None))]
+    res = _executor(spec).run(ticks, sched)        # 新 SL 距 Bid 20 ticks < 50
+    rejects = [d for d in res.decisions if d.action == "reject"]
+    assert rejects and rejects[0].reject_reason == "freeze_level"
