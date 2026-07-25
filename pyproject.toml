@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "多品种策略研究与 MT5 EA 开发体系（见 PROJECT_SPEC.md）"
 requires-python = ">=3.12"
 dependencies = [
+    "blake3>=1.0.9",
+    "httpx>=0.28.1",
+    "numpy>=2.5.1",
+    "polars>=1.43.0",
     "pydantic>=2.7",
     "pyyaml>=6.0",
 ]
