@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# CRUCIBLE pre-push — 提示层（无服务端分支保护，见 docs/github-branch-protection.md）
+# 1) 拦截 force push；2) push 含受保护路径变更时打印摘要，留反悔窗口。
+set -euo pipefail
+
+# 拦截 --force / --force-with-lease（push 命令行不可见，检测非 FF 由远端拒绝；
+# 这里检测环境中最常见的误操作路径：删除远端分支与 force 标记）
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    echo "✗ pre-push 拒绝：删除远端分支 $remote_ref（append-only 原则）" >&2
+    exit 1
+  fi
+  if [ "$remote_sha" != "0000000000000000000000000000000000000000" ] && \
+     ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    echo "✗ pre-push 拒绝：非 fast-forward push（改写远端历史）。" >&2
+    echo "  无服务端保护，本 hook 是 force push 的唯一防线，不要绕过。" >&2
+    exit 1
+  fi
+  PROTECTED='^(engine/|data/|symbols/|mql5/include/|tools/|ledger/|\.github/|\.githooks/)'
+  RANGE="$remote_sha..$local_sha"
+  [ "$remote_sha" = "0000000000000000000000000000000000000000" ] && RANGE="$local_sha"
+  HITS=$(git diff --name-only "$RANGE" 2>/dev/null | grep -E "$PROTECTED" || true)
+  if [ -n "$HITS" ]; then
+    echo "⚠ 本次 push 包含受保护路径变更（无服务端强制，请自查是否经过审批流程）：" >&2
+    echo "$HITS" | sed 's/^/    /' >&2
+  fi
+done
+exit 0

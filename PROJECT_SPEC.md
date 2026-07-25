@@ -62,6 +62,7 @@
 - 一个会话只扮演一个角色，会话开头声明。研究期的默认角色是 `strategy-agent`。
 - `strategy-agent` 需要引擎变更时，在 `docs/engine-change-requests/` 写变更请求，停下来等人工审批；审批通过后由 `engine-maintainer` 角色（可以是新会话）实现并走 PR。
 - pre-commit hook 会拦截越权路径的本地 commit，但 hook 可被绕过——**真正的强制在远端**：受保护分支拒绝直接 push，触及受保护路径的 PR 需要 code owner 批准。有条件时再加本地只读挂载/权限位，属于加固而非依赖。
+- **部署现状（2026-07-25 决策）**：仓库为 GitHub Free 私有库，分支保护不可用；已决定不升级/不公开，服务端强制**暂缺**，铁律 1 降级为纪律性约束（本地 pre-commit/pre-push hook + ECR 流程 + CI 事后审计）。核心防线转移到引擎侧拒绝机制（铁律 4，M3 交付）。详见 `docs/github-branch-protection.md`；最晚 M3 前重新评估。
 - 个人交易记录由人工放入 `data/personal/`（对所有 agent 角色只读），见 §7.4。
 
 ---
@@ -577,8 +578,8 @@ anchored / rolling 在预注册中声明。相邻折之间 **purge = 该策略�
 **交付**：§1 全部步骤（git init、文件迁移、远端受保护分支、CODEOWNERS）、仓库结构、`CLAUDE.md`、pre-commit hook、CI、Makefile、Symbol Registry schema + `XAUUSD.yaml`（含 §7.1 全部字段与完整 regime_breaks；`[需核实]` 字段允许为 null 但 CI 列出清单）
 
 **验收**：
-- 直接 push 到 main 被远端拒绝
-- 触及 `engine/` 的 PR 被 CI 标记为需 code owner 批准
+- ~~直接 push 到 main 被远端拒绝~~（GitHub Free 私有库不支持分支保护，2026-07-25 决策接受此风险，以本地 pre-commit/pre-push hook 演示替代——见 `docs/github-branch-protection.md`）
+- 触及 `engine/` 的 PR 被 CI 在 step summary 中标记（仅可见性，无服务端强制）
 - 本地 commit 越权路径被 hook 拦截（并注明 hook 只是第一道提示）
 - `make check` 通过；registry 校验器报告全部待核实字段
 
@@ -725,7 +726,7 @@ anchored / rolling 在预注册中声明。相邻折之间 **purge = 该策略�
 |---|---|
 | MT5 parity 难度被低估，成为项目瓶颈 | **M2.5 垂直切片提前到引擎建成之前**；整数量化域比对消除浮点歧义 |
 | Wine + Rosetta 2 环境的确定性或 headless 自动化不可靠 | M2.5 的重复运行验收实证裁决；不过即退回 Windows VM/专用机；部署主机上强制重跑 parity |
-| Agent 通过"重构"绕过铁律 1 | 远端受保护分支 + CODEOWNERS + CI 强制人工审批；hook 只是提示层 |
+| Agent 通过"重构"绕过铁律 1 | ⚠️ 服务端保护暂缺（GitHub Free 私有库，2026-07-25 决策）：现靠本地 hook + ECR 纪律 + CI 事后审计；真正的机制防线是引擎侧拒绝（铁律 4）。M3 前重新评估 Pro/机器账号方案 |
 | Ledger 登记被绕过或篡改 | 引擎拒绝未登记运行 + 哈希链 + CI 校验，机制而非纪律 |
 | FTMO 条款变更导致 ruleset 过期 | ruleset YAML 含 `verified_on`，超过 90 天 CI 警告 |
 | 数据源修订值污染回测 | §7.4 三时间戳 + point-in-time vintage，`--paranoid` 从 raw 重建 |
