@@ -8,15 +8,1091 @@
    "blake3": "cf71cde59739efcb171566620f26d8835d71358b9cc83ee6e730579b98256d8c",
    "size": 51354
   },
+  "curated/ticks/XAUUSD/2004/01.parquet": {
+   "blake3": "47773bb8b8355967c6c06f4ff321675afa74cdfa1e98f76cd73b13cde083fbba",
+   "size": 3732483
+  },
+  "curated/ticks/XAUUSD/2004/02.parquet": {
+   "blake3": "502bb6d3d5b8c16b44debc939305cfc046d17830cd2a25d82e07a2cd635ab997",
+   "size": 3640372
+  },
+  "curated/ticks/XAUUSD/2004/03.parquet": {
+   "blake3": "7c15e4eb68d544de7fcb62a6bf37f213ed8c0031e7204e0d7e811123cb238f08",
+   "size": 4858508
+  },
+  "curated/ticks/XAUUSD/2004/04.parquet": {
+   "blake3": "cce5536660def5ba3177f2a27642df091afaad8cf03f427eef5a3ba7b9e44c4f",
+   "size": 5702128
+  },
+  "curated/ticks/XAUUSD/2004/05.parquet": {
+   "blake3": "464b88eb7985b9694dabe9c6ac5171860e9f435aec9cb9107923703e69e70373",
+   "size": 5233963
+  },
+  "curated/ticks/XAUUSD/2004/06.parquet": {
+   "blake3": "6eba0c4cccb4e99f1acbed5610462432f46dcd279d13c22242a5fdb5e30f3724",
+   "size": 6487454
+  },
+  "curated/ticks/XAUUSD/2004/07.parquet": {
+   "blake3": "08b4fe38d6603d67f3e715c7ab04fc0cbfd182feb342a98524d6aff899aa91ca",
+   "size": 5939709
+  },
+  "curated/ticks/XAUUSD/2004/08.parquet": {
+   "blake3": "3a271c8bf8cf5366d92aa79bc09c2efa3d41a7ade9f737b03edec5597d1c477e",
+   "size": 5721390
+  },
+  "curated/ticks/XAUUSD/2004/09.parquet": {
+   "blake3": "ed5845624da87cb2280c3f2d7d7e01e326d900ea6e36039c8e5cbe8ffb81f9f5",
+   "size": 5912996
+  },
+  "curated/ticks/XAUUSD/2004/10.parquet": {
+   "blake3": "1e181f361b18e9f10ff760eac3a76ebefc769e7d0e7b8be0adc605e62f2566e9",
+   "size": 6002567
+  },
+  "curated/ticks/XAUUSD/2004/11.parquet": {
+   "blake3": "d5dad44ae7d97905f8024d847cc9856fb3f747e97f5756829b7b1d8bb14eb00c",
+   "size": 5929196
+  },
+  "curated/ticks/XAUUSD/2004/12.parquet": {
+   "blake3": "2fe0e12e0cdeb616bee5305ea39032c5bd150b70770782c80b0672682851d9c6",
+   "size": 5727203
+  },
+  "curated/ticks/XAUUSD/2005/01.parquet": {
+   "blake3": "ab7765023a54ab82249399c43cdb7fe34c89a8aebd0f60076d9887cc6a704aad",
+   "size": 5536143
+  },
+  "curated/ticks/XAUUSD/2005/02.parquet": {
+   "blake3": "f2707bb4a02008055981d3e16f6d1c0ef8b505df89001b53b84411733f9adad6",
+   "size": 5668086
+  },
+  "curated/ticks/XAUUSD/2005/03.parquet": {
+   "blake3": "98721bc9e97bb24a9e199ed172f426385ab1f90b2e45eb39c5018bba08174c7d",
+   "size": 6426928
+  },
+  "curated/ticks/XAUUSD/2005/04.parquet": {
+   "blake3": "c9e82b74bb317c570700248376e5a2987c56e56ca534bd7350c6ea25844def8d",
+   "size": 6340489
+  },
+  "curated/ticks/XAUUSD/2005/05.parquet": {
+   "blake3": "e9f5efaf00c040cae07706d43c20c618fb4cc53a84a385498521502fb247cbb2",
+   "size": 6887924
+  },
+  "curated/ticks/XAUUSD/2005/06.parquet": {
+   "blake3": "9f4eac5f12c513f5221b70b2cd0722a3532b883e251e579d45177b6132b046bb",
+   "size": 7869438
+  },
+  "curated/ticks/XAUUSD/2005/07.parquet": {
+   "blake3": "5654c14b191cdb8c2e61213489c52da926ecfe3ff73a44912cc87329bdc8dd0f",
+   "size": 7593611
+  },
+  "curated/ticks/XAUUSD/2005/08.parquet": {
+   "blake3": "09ba7b5fcd06d326c59990a4d171230195f0588f6f0540921b9cdb55441d0ef8",
+   "size": 9018236
+  },
+  "curated/ticks/XAUUSD/2005/09.parquet": {
+   "blake3": "45b577f1f878c98842281b157189358c84687e200f51dde15e0ccb9e32b95f89",
+   "size": 9168539
+  },
+  "curated/ticks/XAUUSD/2005/10.parquet": {
+   "blake3": "e83bc4a01fc763a7dd040e980742902e9bb86e485fbb45cdc7513aff3bada46f",
+   "size": 8831565
+  },
+  "curated/ticks/XAUUSD/2005/11.parquet": {
+   "blake3": "d3de25f1bc891bb1282dae9ac9c426787fa206fe63ed4107231c039490b95483",
+   "size": 9016164
+  },
+  "curated/ticks/XAUUSD/2005/12.parquet": {
+   "blake3": "23def4771e705c8e6685591630e5bbd957fbafef1aaefb17831ee9aca911e0e9",
+   "size": 9408556
+  },
+  "curated/ticks/XAUUSD/2006/01.parquet": {
+   "blake3": "904a00f07544e7a91d2e98d168fc9ad36b5339e23a88ab2ef4e17eb898aeee21",
+   "size": 8590442
+  },
+  "curated/ticks/XAUUSD/2006/02.parquet": {
+   "blake3": "e545878428e33bc55d4307ea10f7ca0951b77f03921327252044171ccec9e37a",
+   "size": 8589150
+  },
+  "curated/ticks/XAUUSD/2006/03.parquet": {
+   "blake3": "5a95d630f447941171425f518f5d728f2b382230aeeb434c243b7e3917f914e5",
+   "size": 9874341
+  },
+  "curated/ticks/XAUUSD/2006/04.parquet": {
+   "blake3": "98c33e16dc615ce25b522bcba2831f084bb655b1491e4ac2994761238995efb7",
+   "size": 8899122
+  },
+  "curated/ticks/XAUUSD/2006/05.parquet": {
+   "blake3": "d99447394f7a3fabc43aba586b066fd000a0b5a975c127cf016c103b4fb26fb3",
+   "size": 10623410
+  },
+  "curated/ticks/XAUUSD/2006/06.parquet": {
+   "blake3": "3b1d7c860def40c2eadb911ae43248776cc1163f183fd5827392a911d232ee3c",
+   "size": 10067164
+  },
+  "curated/ticks/XAUUSD/2006/07.parquet": {
+   "blake3": "c96417431239e3e99167b72f9fa6ffd2f10c3054a89f2fa2dee2f68991f65b52",
+   "size": 9399919
+  },
+  "curated/ticks/XAUUSD/2006/08.parquet": {
+   "blake3": "b9c55c184139cf897550d776bca6cb114fa4882b824d86deb2d746fe207bda53",
+   "size": 10374899
+  },
+  "curated/ticks/XAUUSD/2006/09.parquet": {
+   "blake3": "34e1c3b4fa90730e77dba8b261a68bb87c623f99c63b9f02b0cc67602b583a3a",
+   "size": 9327196
+  },
+  "curated/ticks/XAUUSD/2006/10.parquet": {
+   "blake3": "dd03cd13209e5addd5b3c9ce8ff39b6b6111730d02dae0d177cd3b0b3201d79e",
+   "size": 9870368
+  },
+  "curated/ticks/XAUUSD/2006/11.parquet": {
+   "blake3": "e5b7a79f0bd8b21c7edfebe379d0fb9fe52edf59ba815cb89dffae8e34b7549d",
+   "size": 9798464
+  },
+  "curated/ticks/XAUUSD/2006/12.parquet": {
+   "blake3": "9d52072ac40f9622e03a20e2c739e903203a16c6b05b385b3292a82fbe97f0f5",
+   "size": 9091617
+  },
+  "curated/ticks/XAUUSD/2007/01.parquet": {
+   "blake3": "1c7c387180d04f43abc25dfdec759b1406b23bf25d6df58eaf3cfd164e860bfc",
+   "size": 10217907
+  },
+  "curated/ticks/XAUUSD/2007/02.parquet": {
+   "blake3": "3639aa17cc7f870c2a0706a2a145d878e3af52b2141951fa8be6b05de07c18bb",
+   "size": 8871635
+  },
+  "curated/ticks/XAUUSD/2007/03.parquet": {
+   "blake3": "87844201305364486a3df943538af9ec935df6c20693a12e528dddeb270692ae",
+   "size": 8215288
+  },
+  "curated/ticks/XAUUSD/2007/04.parquet": {
+   "blake3": "94e9fdc11baf14b800fad95487452eed51ea7c67411a1c0fc16bffa5349f975b",
+   "size": 2104345
+  },
+  "curated/ticks/XAUUSD/2007/05.parquet": {
+   "blake3": "4ca4859db4c0122707ad30096cadf8c3efea2107bec9f76c8cc5a4c2a95b4d4d",
+   "size": 2243555
+  },
+  "curated/ticks/XAUUSD/2007/06.parquet": {
+   "blake3": "15e0343ab8b7b3170b8809b3b93dc28db4d6c99ccdad0470126fbeef20b7aaf4",
+   "size": 2028353
+  },
+  "curated/ticks/XAUUSD/2007/07.parquet": {
+   "blake3": "70d93565860823080eddea817493aebb537b4d3b2a2e01c7e52de947bf8f0c75",
+   "size": 2131734
+  },
+  "curated/ticks/XAUUSD/2007/08.parquet": {
+   "blake3": "cc4fcaf56e030591342d5f110818f35eeaa8ac8c384eb2fc9eb2af7f83d18eec",
+   "size": 2373070
+  },
+  "curated/ticks/XAUUSD/2007/09.parquet": {
+   "blake3": "f537ba9efef69a3016a35ade77c96f6d5dc9a5b2d117e2424c3492ee2b1628ab",
+   "size": 2214715
+  },
+  "curated/ticks/XAUUSD/2007/10.parquet": {
+   "blake3": "2a3c066b1be166d444722d41310b032618b88274f0fb198a2a0c040531e7c5cc",
+   "size": 2712077
+  },
+  "curated/ticks/XAUUSD/2007/11.parquet": {
+   "blake3": "ac2519916167692508c72bedffda43e89590585de61b68ed3587a4ee5518098c",
+   "size": 2769651
+  },
+  "curated/ticks/XAUUSD/2007/12.parquet": {
+   "blake3": "614315e10ddabeb946c007b7c25c0058082f00f9177b321a0a70f844ff895240",
+   "size": 2536591
+  },
+  "curated/ticks/XAUUSD/2008/01.parquet": {
+   "blake3": "8119e1dfe71f97137aac2eb8b52dc408488c03ceac8d63b53c0a97d615233ccd",
+   "size": 2973214
+  },
+  "curated/ticks/XAUUSD/2008/02.parquet": {
+   "blake3": "6d3e6f0c342c9c4d21d8c89b445c7df936e5db6f275262ae6a1a0bd787d3b81b",
+   "size": 2807470
+  },
+  "curated/ticks/XAUUSD/2008/03.parquet": {
+   "blake3": "7ba235368680f4a948580cac37db572f11aee11db5dd63caed1840c37c7f89a0",
+   "size": 2828191
+  },
+  "curated/ticks/XAUUSD/2008/04.parquet": {
+   "blake3": "f60d558926f0f12d46fcb9d611f01efedec11f787fd9d1835e4c5f0fedf2ffc1",
+   "size": 2787762
+  },
+  "curated/ticks/XAUUSD/2008/05.parquet": {
+   "blake3": "cc653b6f59ff88fd10f831f0b719873aadb4e64b0d291a13a2dfdd35ea6d5eef",
+   "size": 2781027
+  },
+  "curated/ticks/XAUUSD/2008/06.parquet": {
+   "blake3": "67123f3b7682e1ece43f8d873608c209e846f164ef78840f106cda84c9da0efd",
+   "size": 2780762
+  },
+  "curated/ticks/XAUUSD/2008/07.parquet": {
+   "blake3": "230a5d9915318c42365bffe4b3d7d86598833b2501ef06beab0dc695d400c3c8",
+   "size": 3113436
+  },
+  "curated/ticks/XAUUSD/2008/08.parquet": {
+   "blake3": "750844ad59aa45ce45def678d180f059a1f66cbd65a3c7e1f07baaa1be4b40b5",
+   "size": 2907386
+  },
+  "curated/ticks/XAUUSD/2008/09.parquet": {
+   "blake3": "4ebc9aa7ea95e35f62af2664f1f66cdbb61696c07f16f5221e0e4e3d057470ec",
+   "size": 3149698
+  },
+  "curated/ticks/XAUUSD/2008/10.parquet": {
+   "blake3": "85513e7c5e90577a1f559e03ac218a3ebffdbeca899a48f8b39cc7bf70746750",
+   "size": 3415074
+  },
+  "curated/ticks/XAUUSD/2008/11.parquet": {
+   "blake3": "12f151cde609d38d47a6f018cad5a08e6df35ccffe18ddf84b8202581e3ed213",
+   "size": 2958710
+  },
+  "curated/ticks/XAUUSD/2008/12.parquet": {
+   "blake3": "d092df451446bac5565a2ed4a37f96dcdf6c5304e43d38f8657be9343c1493d1",
+   "size": 3413609
+  },
+  "curated/ticks/XAUUSD/2009/01.parquet": {
+   "blake3": "67949ff65b12014b20fdd56788380bc73670700dba72391034da9ff19b3492ee",
+   "size": 2899657
+  },
+  "curated/ticks/XAUUSD/2009/02.parquet": {
+   "blake3": "adce31e1681ca973f952c05b29cfea25440f1bbd699b462ad99c1d04c77d0139",
+   "size": 2741009
+  },
+  "curated/ticks/XAUUSD/2009/03.parquet": {
+   "blake3": "34d5452ec874d8aa7502f25f90343b20e1ce830cb6f214ee68042f04346a75b4",
+   "size": 3084769
+  },
+  "curated/ticks/XAUUSD/2009/04.parquet": {
+   "blake3": "89310a6bc7f31a23a5f77070505e8e3ecfda97dc4ec131a0e14c520c51407441",
+   "size": 3045715
+  },
+  "curated/ticks/XAUUSD/2009/05.parquet": {
+   "blake3": "19adfc39310300fcaafe00d26c3ca6ecc85fb2f92a47c8d645d54d5ae4b4217f",
+   "size": 2952684
+  },
+  "curated/ticks/XAUUSD/2009/06.parquet": {
+   "blake3": "0cd9e2107cbe02fd3edecbec6feec73a1a98f2db373b69078902f3b86f025a7f",
+   "size": 3227630
+  },
+  "curated/ticks/XAUUSD/2009/07.parquet": {
+   "blake3": "45d11f034cca1e1cab31ac655b86f19125979f0712eadc8a5282c88c8f680e3d",
+   "size": 3287790
+  },
+  "curated/ticks/XAUUSD/2009/08.parquet": {
+   "blake3": "7d7edd405a490d096c291d911b872de5a0367e22c65db5d464fb0b74776718cd",
+   "size": 3090599
+  },
+  "curated/ticks/XAUUSD/2009/09.parquet": {
+   "blake3": "0d80cbe122039060cbc83dfe565ec8c25239c36a4013c731a58c6134afe78477",
+   "size": 3370580
+  },
+  "curated/ticks/XAUUSD/2009/10.parquet": {
+   "blake3": "c9c60901045025027de6f5d48df49278e701e8c6ec30903383b095821478b1cf",
+   "size": 3470858
+  },
+  "curated/ticks/XAUUSD/2009/11.parquet": {
+   "blake3": "b6a9e0c7f63c5fdbdafbe77a47a89551ec25c8364f4f1a2a46c39fb495e39bc7",
+   "size": 3480190
+  },
+  "curated/ticks/XAUUSD/2009/12.parquet": {
+   "blake3": "8e774d18ac45137acccb5f3e4b1998f775158e555338ce0e5397e0ce23fd34df",
+   "size": 3916193
+  },
+  "curated/ticks/XAUUSD/2010/01.parquet": {
+   "blake3": "ca2dfc0a3fe32eb8cf70f429cc0e04e29cac2866e69f2e5a77ddb62681c5d07d",
+   "size": 5997784
+  },
+  "curated/ticks/XAUUSD/2010/02.parquet": {
+   "blake3": "075d11b4557a85ad627b1fb2a9c816371018586b9495e421a222ed79236c1acd",
+   "size": 6168873
+  },
   "curated/ticks/XAUUSD/2010/03.parquet": {
-   "blake3": "3357338d2b27d5a39a4a605f9da9b7352584b9bb81d9e48b3c4718a7c89a82c1",
-   "size": 633721
+   "blake3": "2fcf85f91bb2d5aefc9c705f6d53131cadb23c807c0457143d99f39ffa2b6895",
+   "size": 7195874
+  },
+  "curated/ticks/XAUUSD/2010/04.parquet": {
+   "blake3": "83401f69ba53bd2398c6368adca92b7b3137b789e00d7dfb515ac1069b3d2cef",
+   "size": 7962686
+  },
+  "curated/ticks/XAUUSD/2010/05.parquet": {
+   "blake3": "cfc5eb790b09930a40a37d12534179e6e852032411fc6fa8c8af7d9decd6a7a2",
+   "size": 8153736
+  },
+  "curated/ticks/XAUUSD/2010/06.parquet": {
+   "blake3": "bd04d9999583a301a6766071298926c15483ef1c97c57cf339089fe8cf6158a6",
+   "size": 9281722
+  },
+  "curated/ticks/XAUUSD/2010/07.parquet": {
+   "blake3": "5fa37339c615aaab810b11e8b2674959930cc9507960dcc1690e707ec1d111e6",
+   "size": 10607863
+  },
+  "curated/ticks/XAUUSD/2010/08.parquet": {
+   "blake3": "6fdb573e8b2002635c8998ed3511960cf4b998e732d4632c3fc7f0c20393e763",
+   "size": 11601558
+  },
+  "curated/ticks/XAUUSD/2010/09.parquet": {
+   "blake3": "e043fec79fd2dbd2a34b16dc4025c3c9ebaa92ecb19ca12a8e39c8cb78496e9b",
+   "size": 13249280
+  },
+  "curated/ticks/XAUUSD/2010/10.parquet": {
+   "blake3": "42bbafb41c9a38e8bb17b5fd8b2c1e48110e7d5e8f860f3023fe3ffe32ee188b",
+   "size": 14632647
+  },
+  "curated/ticks/XAUUSD/2010/11.parquet": {
+   "blake3": "a942df59bfda90c5b4ce60bca4b51b6329e45de13f9a5b1e1b1efcdb56febb87",
+   "size": 13088397
+  },
+  "curated/ticks/XAUUSD/2010/12.parquet": {
+   "blake3": "38bc4b1f20d4267b43683e0899bceabcb0b5b41827f78e52f578a81e02afeeca",
+   "size": 7602397
+  },
+  "curated/ticks/XAUUSD/2011/01.parquet": {
+   "blake3": "6701eed9fceafe513ba3095d7678201142d94316b2ed8ad786e9b1655063c836",
+   "size": 8027516
+  },
+  "curated/ticks/XAUUSD/2011/02.parquet": {
+   "blake3": "6b29eba1e9dc0f65fde346d610c534adffb61dd95eeab7c36d130c772da8fda8",
+   "size": 6458307
+  },
+  "curated/ticks/XAUUSD/2011/03.parquet": {
+   "blake3": "de6049a0cfd56c99ad8f2a3fd56106e1fd4ec273dff5a8bbe557d51fdd94e33c",
+   "size": 9871726
+  },
+  "curated/ticks/XAUUSD/2011/04.parquet": {
+   "blake3": "516a3d7f55ef17094148998a32b0dec37396d38b17646fbb02d419829fe43b92",
+   "size": 7894633
+  },
+  "curated/ticks/XAUUSD/2011/05.parquet": {
+   "blake3": "6c7b8d432e393ba0af084bf0cf02379698c879c42e8909deff18b4aae518d5c3",
+   "size": 12785988
+  },
+  "curated/ticks/XAUUSD/2011/06.parquet": {
+   "blake3": "4c3a3ec2f1c67ed7aeea9b51f8f5c6daee1b967201a17ff140985fa6bdda2f5b",
+   "size": 10168021
+  },
+  "curated/ticks/XAUUSD/2011/07.parquet": {
+   "blake3": "a520041e9d7b1366571585ed1efe4a316af90025e6ccd21af750ded40131f5d0",
+   "size": 9846774
+  },
+  "curated/ticks/XAUUSD/2011/08.parquet": {
+   "blake3": "f41753b58ab41e5d9be54363387dfc4c5eb9429dd1f8a41d1759954c407d5e4e",
+   "size": 20503968
+  },
+  "curated/ticks/XAUUSD/2011/09.parquet": {
+   "blake3": "220d255d7de99d884037afb27db4aa71cf13f95ee4ef48b134633793e32825f4",
+   "size": 20982098
+  },
+  "curated/ticks/XAUUSD/2011/10.parquet": {
+   "blake3": "18c2a8a36e9bd3980f81d3203235c4ad2acc161b1bb131ce823feb1344d8e7e5",
+   "size": 16331958
+  },
+  "curated/ticks/XAUUSD/2011/11.parquet": {
+   "blake3": "06dccce39dd9b5261d3cfb3cf9d78b2202f8ae8a6c18915eaca957fdc346b37b",
+   "size": 16727797
+  },
+  "curated/ticks/XAUUSD/2011/12.parquet": {
+   "blake3": "10797458dd16ad10377ad3aa28ec4f9d8f4ec91affaacf4710a7c16a79c042a4",
+   "size": 15434070
+  },
+  "curated/ticks/XAUUSD/2012/01.parquet": {
+   "blake3": "902719eaee9e7c73c92578141e5000a2792965922e8c4f8ab84b94ce49a56370",
+   "size": 12050352
+  },
+  "curated/ticks/XAUUSD/2012/02.parquet": {
+   "blake3": "d333c5f5b33efd78fc01726024926d754a7e5c7d144f014ecef675494b1fb3a7",
+   "size": 11697873
+  },
+  "curated/ticks/XAUUSD/2012/03.parquet": {
+   "blake3": "044f8321e4bf428ace1be82d095d002792bd369eed76c1e35c5df58631e7b432",
+   "size": 13113430
+  },
+  "curated/ticks/XAUUSD/2012/04.parquet": {
+   "blake3": "60a7799eeeda15e2c45889a296c17901cc329d2c324b9a758bf83cb438c0094a",
+   "size": 11343683
+  },
+  "curated/ticks/XAUUSD/2012/05.parquet": {
+   "blake3": "18dbce0c19e7f5edf5d3ffa4af77c86ad68193e133ebe7c28c9ac2dcb5ab4bd0",
+   "size": 15165266
+  },
+  "curated/ticks/XAUUSD/2012/06.parquet": {
+   "blake3": "ec5cc7785291cc846134c5da4f2b48f60f0dc3c0761f3fc565f958351f181a85",
+   "size": 15781781
+  },
+  "curated/ticks/XAUUSD/2012/07.parquet": {
+   "blake3": "c72b09911d042cd10f185e7544c0ee22ec57a62cbeeee74e996f254eb6592968",
+   "size": 14500969
+  },
+  "curated/ticks/XAUUSD/2012/08.parquet": {
+   "blake3": "f617a99f1c3febe9750ce40e52092179a21271d1db702074d558cbe64b4e8244",
+   "size": 12668837
+  },
+  "curated/ticks/XAUUSD/2012/09.parquet": {
+   "blake3": "f588671465a0d91486f880b29ba53101d8bad0e49701eb53c219ddd9e18e3250",
+   "size": 11523624
+  },
+  "curated/ticks/XAUUSD/2012/10.parquet": {
+   "blake3": "960f80f2fbd43664616b3fea4cfedfff210e8aa376dda93f37b1d3f89cb1de12",
+   "size": 11778273
+  },
+  "curated/ticks/XAUUSD/2012/11.parquet": {
+   "blake3": "85df61e3abadd3c0c8878a03b5a1f3b8db5b82e4bb1be7756b5aee6e46a2fd69",
+   "size": 10164865
+  },
+  "curated/ticks/XAUUSD/2012/12.parquet": {
+   "blake3": "8041fb41c443c61ba9b88549beabbd5fae7aeaeafdf7fca9935fd489ccaa6159",
+   "size": 8070039
+  },
+  "curated/ticks/XAUUSD/2013/01.parquet": {
+   "blake3": "357be2372cdd0210cfbd64d48a90ea44380c675bf764924323540731f48a1eb4",
+   "size": 10495320
+  },
+  "curated/ticks/XAUUSD/2013/02.parquet": {
+   "blake3": "ac486ddd0f2d9662ce9648b76439af570d7fedf1aa18fcdb67b4bb0078f0c47c",
+   "size": 12635804
+  },
+  "curated/ticks/XAUUSD/2013/03.parquet": {
+   "blake3": "cb9117c85362e1c4f7a4640cc7e10b152bf22a8ffe130ab7fcc01eedf1b9a8b0",
+   "size": 9061641
+  },
+  "curated/ticks/XAUUSD/2013/04.parquet": {
+   "blake3": "5ee5f02dac228b6e9ba2af9d067aa196223dfffa2bbba22c153e0f2443f2afef",
+   "size": 13490458
+  },
+  "curated/ticks/XAUUSD/2013/05.parquet": {
+   "blake3": "2eaab9b5f707521d12861270282cd33edc5474ca5ad4f63a439373692c436ada",
+   "size": 14256713
+  },
+  "curated/ticks/XAUUSD/2013/06.parquet": {
+   "blake3": "f354fd58f4235a2b4012ce8dfe2c2e82a368f4803715291e6e354216f8bddfa8",
+   "size": 12685994
+  },
+  "curated/ticks/XAUUSD/2013/07.parquet": {
+   "blake3": "b9cc620eb2a05d9ac8cc3c7662e9069a36c0feffdfe8b5abafadde82a51a96b9",
+   "size": 10290074
+  },
+  "curated/ticks/XAUUSD/2013/08.parquet": {
+   "blake3": "5009cf6f9a6f5551647527e0a399529de437197bb4f720aa1fc64c30fa8dcfef",
+   "size": 11349758
+  },
+  "curated/ticks/XAUUSD/2013/09.parquet": {
+   "blake3": "f880e4935bb15325684aa9c2e3ceac79665d71023e263c24a022b9ca1af9a1f8",
+   "size": 10529537
+  },
+  "curated/ticks/XAUUSD/2013/10.parquet": {
+   "blake3": "561eaad2512746b0cf48adf4bde7f3e648cf6e83642dc6010055f06a0c9ac37b",
+   "size": 14150189
+  },
+  "curated/ticks/XAUUSD/2013/11.parquet": {
+   "blake3": "adaf2dbd711aa720f8dcdf9a5256a3e1ffdf77bab629391f6af16e21459b991b",
+   "size": 9572293
+  },
+  "curated/ticks/XAUUSD/2013/12.parquet": {
+   "blake3": "1c91085854ec9b83cd1ea1baae16eb1df597b1947929a04844cc68091b8c6dbf",
+   "size": 10088565
+  },
+  "curated/ticks/XAUUSD/2014/01.parquet": {
+   "blake3": "f59a689bd4bf9dc711f09a51b0ac154a4b8bcc2868e2bb22f91827995be9ea9a",
+   "size": 10617562
+  },
+  "curated/ticks/XAUUSD/2014/02.parquet": {
+   "blake3": "f6da739006e1c36da6a44a35548f72c3983b6049b1c9ce591e0b05d0f2f6c919",
+   "size": 9799948
+  },
+  "curated/ticks/XAUUSD/2014/03.parquet": {
+   "blake3": "b74dd4721a22102c8f6af52e9eaf27df6d73311fd955be6b3c3ef97c7da64128",
+   "size": 10625531
+  },
+  "curated/ticks/XAUUSD/2014/04.parquet": {
+   "blake3": "5a24c716512754b88c27aba5e453ba2327afdeeac5c2c6f1a450ec15ec4e8084",
+   "size": 9024131
+  },
+  "curated/ticks/XAUUSD/2014/05.parquet": {
+   "blake3": "57867fff1fb1256194c043ef5a5589df3fd9008de8d7dd70019b2d61d6c396b1",
+   "size": 9258577
+  },
+  "curated/ticks/XAUUSD/2014/06.parquet": {
+   "blake3": "751b54fe91757c0565bef3a8e39c615aa0a01bae30306692dd664a9d969123d6",
+   "size": 8783731
+  },
+  "curated/ticks/XAUUSD/2014/07.parquet": {
+   "blake3": "a0eff8e3617e9560d84773ffd57b7d8791bd3b6043b6ebded34eb84b1a410960",
+   "size": 9285721
+  },
+  "curated/ticks/XAUUSD/2014/08.parquet": {
+   "blake3": "3efa0d09a3554b32fc5ff9a0cf81094bf223fdd2b51b8b380736f3f4f33b0f11",
+   "size": 8104684
+  },
+  "curated/ticks/XAUUSD/2014/09.parquet": {
+   "blake3": "1f90399929d085a1f2614ad2d9fd35a60896bccf3777129be93153426005568c",
+   "size": 10555308
+  },
+  "curated/ticks/XAUUSD/2014/10.parquet": {
+   "blake3": "9cd72877cebbdde777a381c69a90c753c0cb36431d66cf9ec465f2cee82e683f",
+   "size": 12186251
+  },
+  "curated/ticks/XAUUSD/2014/11.parquet": {
+   "blake3": "b966b3c949b275d10c99b476375373807d718d54aa8870c864505d88557c9209",
+   "size": 11861350
+  },
+  "curated/ticks/XAUUSD/2014/12.parquet": {
+   "blake3": "fa58c7d0b06852b782c99fce08ad0c65572553b3ab4067359bf153e3d32bfe3f",
+   "size": 11827568
+  },
+  "curated/ticks/XAUUSD/2015/01.parquet": {
+   "blake3": "ae03b32564f0b7cffcf86434a908ea5a2f79c40b290d4bd313ef9529057c0c82",
+   "size": 12910214
+  },
+  "curated/ticks/XAUUSD/2015/02.parquet": {
+   "blake3": "f019e5b1f44e8215befd546e816d7d860b07f193d22316deca9f119ed3a1ac5f",
+   "size": 9917192
+  },
+  "curated/ticks/XAUUSD/2015/03.parquet": {
+   "blake3": "92c0e15e7887a9ab2dc38d41185bf02cf7b2bcde3391726639710797d3c4bcc6",
+   "size": 9824242
+  },
+  "curated/ticks/XAUUSD/2015/04.parquet": {
+   "blake3": "f1124e718422fc8de9790f4bb759a1444117aa22916b7bd7fd1b5aa04ce98198",
+   "size": 9622593
+  },
+  "curated/ticks/XAUUSD/2015/05.parquet": {
+   "blake3": "3dcbf61667100a277bf3faf98d52473a2837d08d0663e5b970051414566dd3fa",
+   "size": 9045400
+  },
+  "curated/ticks/XAUUSD/2015/06.parquet": {
+   "blake3": "ac00f3e9769124b385d1e940e94116491f8451429b29aedc2738039a44a8284c",
+   "size": 8694799
+  },
+  "curated/ticks/XAUUSD/2015/07.parquet": {
+   "blake3": "85ecd417a0529ca208182da2925731e637a1af7ed22e8c4cf425792f2d293ef9",
+   "size": 11178282
+  },
+  "curated/ticks/XAUUSD/2015/08.parquet": {
+   "blake3": "97dae233cd200025829778b736da83697de234b128567d3ec53f13b97a7b8126",
+   "size": 11147408
+  },
+  "curated/ticks/XAUUSD/2015/09.parquet": {
+   "blake3": "e85d27786a705881cb91a9e5ec1c694a88ee099db9c85c0b67163e0f989c1524",
+   "size": 9862051
+  },
+  "curated/ticks/XAUUSD/2015/10.parquet": {
+   "blake3": "990dc153c51056e4394ee27b0d5b048a4d9c7e777ffec2b43801cb9a81933470",
+   "size": 11906603
+  },
+  "curated/ticks/XAUUSD/2015/11.parquet": {
+   "blake3": "63d8296b88e048e30b095a773bcfd4e3ceda03dffad75f9c87b77009dfc6586a",
+   "size": 10925087
+  },
+  "curated/ticks/XAUUSD/2015/12.parquet": {
+   "blake3": "500b1552f324d3ae34ddf4481e186a82043a6d653594cae80a7c8bddc3bf150f",
+   "size": 13343178
+  },
+  "curated/ticks/XAUUSD/2016/01.parquet": {
+   "blake3": "c2d299ccb65bd536f9458d44443aa885a299a82230a2144f01afa4fedd8ffca6",
+   "size": 13847926
+  },
+  "curated/ticks/XAUUSD/2016/02.parquet": {
+   "blake3": "a9fe0ab5160b972f3f94a48f335a5230facbda0608d6f8fce36bca59cef8dea3",
+   "size": 19502066
+  },
+  "curated/ticks/XAUUSD/2016/03.parquet": {
+   "blake3": "29222c68c42b425ed4014a0225b13eb558e8f36d3884f08124574afe3b85bd4a",
+   "size": 21036372
+  },
+  "curated/ticks/XAUUSD/2016/04.parquet": {
+   "blake3": "a6deed67ec4fa63ba58acbfe2d2cd72724c4ea3c543e5d8aa62e97a9d1a41b29",
+   "size": 19305852
+  },
+  "curated/ticks/XAUUSD/2016/05.parquet": {
+   "blake3": "0ff2340e56263d5a470428dd3ae86eb69fe5106d2d62ff72f3a8050d1fb59214",
+   "size": 19175062
+  },
+  "curated/ticks/XAUUSD/2016/06.parquet": {
+   "blake3": "d6264a227563c036a3d67ce883d75f6a35b589dc38e9b6b1aa17b59a0530f5ac",
+   "size": 18254571
+  },
+  "curated/ticks/XAUUSD/2016/07.parquet": {
+   "blake3": "cb7b464e25ba5ad822db8fda2031cc9c521e90a98bbaaddde73a538d55a21fcd",
+   "size": 18965065
+  },
+  "curated/ticks/XAUUSD/2016/08.parquet": {
+   "blake3": "830a980b62d7d31988273cd42db56d7320cf11149aaf4a30cf0f7bbd9b2792db",
+   "size": 18259219
+  },
+  "curated/ticks/XAUUSD/2016/09.parquet": {
+   "blake3": "211dfd096b5005411c76e1202801c00a822882e6ee694e94d964bc90801d7c65",
+   "size": 18051431
+  },
+  "curated/ticks/XAUUSD/2016/10.parquet": {
+   "blake3": "c2e8937a528a50a3bd2c7104c3bfc612f4e20e43a61b75c37009e1d47ecff0a4",
+   "size": 14603077
+  },
+  "curated/ticks/XAUUSD/2016/11.parquet": {
+   "blake3": "9f140bc6e63574817f2403cf7022b3cddf319694dac4dd7e62cf89db45901edd",
+   "size": 23081075
+  },
+  "curated/ticks/XAUUSD/2016/12.parquet": {
+   "blake3": "05bdee7e6acc5035c6b3f2cb0b49fb380d142e1e8ef507d3eb28c21b54e83a0c",
+   "size": 15609895
+  },
+  "curated/ticks/XAUUSD/2017/01.parquet": {
+   "blake3": "29d69e4c7096dfeab0906e4c64ed29e7283d2e23fa5f4aa77599fd021311cb47",
+   "size": 17709469
+  },
+  "curated/ticks/XAUUSD/2017/02.parquet": {
+   "blake3": "66a5aa2b8f2c512ab462c2a087324ebae77caf5a47e23948b32c4d1594c3c7e4",
+   "size": 17642866
+  },
+  "curated/ticks/XAUUSD/2017/03.parquet": {
+   "blake3": "a463e562cf7f278742e96b50d668a5c9c7143ad40338b6e785da37c79cc4527f",
+   "size": 17931897
+  },
+  "curated/ticks/XAUUSD/2017/04.parquet": {
+   "blake3": "151a866e49592227fcef86ec570ca48f441905418ddc69e943a47730ec4b58d2",
+   "size": 14269775
+  },
+  "curated/ticks/XAUUSD/2017/05.parquet": {
+   "blake3": "4e21d50434f889a2491ba131ce5d739f68cf8fbdd4e4e74caea8a6773e90347b",
+   "size": 15977053
+  },
+  "curated/ticks/XAUUSD/2017/06.parquet": {
+   "blake3": "75148088e6fb21daad1fad87921de429b6159da82660af8ef1d2e8a3103bc25e",
+   "size": 14555006
+  },
+  "curated/ticks/XAUUSD/2017/07.parquet": {
+   "blake3": "dd3bc87fda04542c77fa87f7e56e3d5afc71cd9efaf3ff5742053dd9b766199b",
+   "size": 13472654
+  },
+  "curated/ticks/XAUUSD/2017/08.parquet": {
+   "blake3": "7b77d0b4ae6f4f99a8aa22a5471a5889936ff8a53582d30aae5a5c2ea71e1bb6",
+   "size": 17006270
+  },
+  "curated/ticks/XAUUSD/2017/09.parquet": {
+   "blake3": "31794b601d62a594d8cf3ea4c234dfd347aeb739b52813d6a548b12c893f8502",
+   "size": 18137454
+  },
+  "curated/ticks/XAUUSD/2017/10.parquet": {
+   "blake3": "a06aed5f252c4abf7288be60b1c588a4dfe950fa4164a8fef154c3b1a98a25e1",
+   "size": 19334356
+  },
+  "curated/ticks/XAUUSD/2017/11.parquet": {
+   "blake3": "872b0df9bfb6af8848e6b4b9a5f05f66e6e0614ced99bfba57a37fc4f41ae250",
+   "size": 20833967
+  },
+  "curated/ticks/XAUUSD/2017/12.parquet": {
+   "blake3": "d74f71313a886a65c6f1b623723a38b07c16d238e56f50b6a891406e58e181c3",
+   "size": 17506165
+  },
+  "curated/ticks/XAUUSD/2018/01.parquet": {
+   "blake3": "307cea910aa83e75eb1141ee86eff31c9d3124b5b23c252b7395dc30ffcd30e3",
+   "size": 21844764
+  },
+  "curated/ticks/XAUUSD/2018/02.parquet": {
+   "blake3": "af355c6717d14a8fda78df7716a7799cf2678f1e932b6f1926727079c1d91a3b",
+   "size": 23583131
+  },
+  "curated/ticks/XAUUSD/2018/03.parquet": {
+   "blake3": "3d6b99fc1963939f601b4e8ec71546fe0d3e2d439ae41824c2b34d80bb7060ee",
+   "size": 17841574
+  },
+  "curated/ticks/XAUUSD/2018/04.parquet": {
+   "blake3": "5a1ba19e9fc97ce794fe70067ea176807a415ee1bcaae11c9000d8dfbf5cd35b",
+   "size": 13121109
+  },
+  "curated/ticks/XAUUSD/2018/05.parquet": {
+   "blake3": "c7ae167c212379a31dca8d686e0954802c87402fc9464812cc6cbc9560478608",
+   "size": 12662642
+  },
+  "curated/ticks/XAUUSD/2018/06.parquet": {
+   "blake3": "5fcd8c8c2d8e4e2ad025299fff14dadcf64a2d725b6f7023a37f6137e69146c1",
+   "size": 11113704
+  },
+  "curated/ticks/XAUUSD/2018/07.parquet": {
+   "blake3": "8234bb2bdb1e1edf66339cec908d7dfdbc54cf344026d6430887230a4ce0fd15",
+   "size": 13257318
+  },
+  "curated/ticks/XAUUSD/2018/08.parquet": {
+   "blake3": "0b09281e6183246b2ea630ed7c6410017d9a636e2249645d13a96c76719e3d99",
+   "size": 13622961
+  },
+  "curated/ticks/XAUUSD/2018/09.parquet": {
+   "blake3": "02e02f87af49d5aff93509c6c90d99e61ca47b10e9283abaa3da40a488fecf3e",
+   "size": 10984439
+  },
+  "curated/ticks/XAUUSD/2018/10.parquet": {
+   "blake3": "928556caefdfa46944776984111282265f30945b2ad4c8e2db8ccae04a45af5f",
+   "size": 13951225
+  },
+  "curated/ticks/XAUUSD/2018/11.parquet": {
+   "blake3": "ff7d7659453f5e422648a0e325da7ccc6d63aba7919bf81beb3f897211176f95",
+   "size": 9522276
+  },
+  "curated/ticks/XAUUSD/2018/12.parquet": {
+   "blake3": "0028532327f242fe4e30ac446a0858322870a5466070a9970474c8528b3c97d7",
+   "size": 8677047
+  },
+  "curated/ticks/XAUUSD/2019/01.parquet": {
+   "blake3": "8df111d8cf5efaf3eb125470b6dea204c92510f89b3a39acfeddb9aac417669e",
+   "size": 9426466
+  },
+  "curated/ticks/XAUUSD/2019/02.parquet": {
+   "blake3": "41d62c734bcf0cbbac57ffadc1317831672e0548470211e9e12d63d1c67a5d1f",
+   "size": 7676142
+  },
+  "curated/ticks/XAUUSD/2019/03.parquet": {
+   "blake3": "6d453c2a28573c7633408ba7162ba01e2d5f5537b9f94603a9c77ba9a65168b2",
+   "size": 9983901
+  },
+  "curated/ticks/XAUUSD/2019/04.parquet": {
+   "blake3": "83c69ad5daa6d638238413506e464dd7d093edf185ffff8dad9b925336cc11f0",
+   "size": 8403964
+  },
+  "curated/ticks/XAUUSD/2019/05.parquet": {
+   "blake3": "a9b68927d27676d66cbc1394699f0d4af7b5071b64c8510bbcbe27b6f91379cb",
+   "size": 11271238
+  },
+  "curated/ticks/XAUUSD/2019/06.parquet": {
+   "blake3": "4ea25b2f5ac88632908fc16871e99128d4c89f35a235c199e0fc33a627c21a7f",
+   "size": 16184367
+  },
+  "curated/ticks/XAUUSD/2019/07.parquet": {
+   "blake3": "6128f18d9afe4ba57180a727aaa17629147881c2ac73fefe9161393e6a0fec45",
+   "size": 16957509
+  },
+  "curated/ticks/XAUUSD/2019/08.parquet": {
+   "blake3": "56f25b2318e15d8a126f5968784d7500636d0339905a4030ddb341d441c526ea",
+   "size": 22446892
+  },
+  "curated/ticks/XAUUSD/2019/09.parquet": {
+   "blake3": "0f0f208cdfe8b543c4de50e323f43bbf784e16b0f084cee90f31dd23fbc1a036",
+   "size": 19042308
+  },
+  "curated/ticks/XAUUSD/2019/10.parquet": {
+   "blake3": "3bd7681d8ca05311b9770a9e41d0013f038900da302c92040ceffda2c3862bda",
+   "size": 20570208
+  },
+  "curated/ticks/XAUUSD/2019/11.parquet": {
+   "blake3": "ec98e6475e3e8b128029fb7f70b1e6e7add3b314c45a7fcff976406146002fcb",
+   "size": 13167640
+  },
+  "curated/ticks/XAUUSD/2019/12.parquet": {
+   "blake3": "694543fcd9478c891f7b54594a44b17552825b91a8fa2f83bc55fff408bd68d9",
+   "size": 11027011
+  },
+  "curated/ticks/XAUUSD/2020/01.parquet": {
+   "blake3": "4c0dab22cb1ee18f15fdc33a985fde5731cb66e63c50294aa9cb1fc2d1370ff2",
+   "size": 17750547
+  },
+  "curated/ticks/XAUUSD/2020/02.parquet": {
+   "blake3": "14b30c6d50c6fe3f1b23458e6f4dc9e4b272c4b0ac13d1524836ccbbf7f53670",
+   "size": 21481305
+  },
+  "curated/ticks/XAUUSD/2020/03.parquet": {
+   "blake3": "95b02ae89d0346f50a56f8abab53216678c4c97c6d41f13c5c016872cc227649",
+   "size": 32519629
+  },
+  "curated/ticks/XAUUSD/2020/04.parquet": {
+   "blake3": "8f1806c3dfe5eb608933bb18fe57d1788c22bbc1c2c36c6eaf04b03f214d08af",
+   "size": 17702605
+  },
+  "curated/ticks/XAUUSD/2020/05.parquet": {
+   "blake3": "9efaa51237dfb8afb4fa47c657caffbd211843d1c3680eb3ac2b219c9458f723",
+   "size": 18428353
+  },
+  "curated/ticks/XAUUSD/2020/06.parquet": {
+   "blake3": "bdd8442a861dcbeaf2223610ceaa04aa7a8ab48ec92621fdacfcf2d42f611c7e",
+   "size": 20009991
+  },
+  "curated/ticks/XAUUSD/2020/07.parquet": {
+   "blake3": "4a7d128e82e2a1ab8c9403efde5d9ac369e93ffebb24bc5fb2e633ad9fe2f894",
+   "size": 20830891
+  },
+  "curated/ticks/XAUUSD/2020/08.parquet": {
+   "blake3": "6c186151acf93be1beb74caf50cbf9f918e92a262f8b88104d6c0837654cd211",
+   "size": 27831589
+  },
+  "curated/ticks/XAUUSD/2020/09.parquet": {
+   "blake3": "ebddc986eea270a4ba1dc06c613248861fe99e95761c47a1b071b99ff9440a2e",
+   "size": 23922136
+  },
+  "curated/ticks/XAUUSD/2020/10.parquet": {
+   "blake3": "d67917128ff384b2444a3235525dd2d4708ced7715bc21cf2f3c520ec5340a3a",
+   "size": 19732771
+  },
+  "curated/ticks/XAUUSD/2020/11.parquet": {
+   "blake3": "f2efc57c80c858f3244e21da5edcc490e31ddd24f456292a152473ce53138a5a",
+   "size": 20434893
+  },
+  "curated/ticks/XAUUSD/2020/12.parquet": {
+   "blake3": "37270d89f2b8a02304f3c8d06647acd6e69b3522a512dfcddb86ebe9587de1df",
+   "size": 17756010
+  },
+  "curated/ticks/XAUUSD/2021/01.parquet": {
+   "blake3": "ca21a4756398877350112d40c9f5e035a9b9712529ac06236e7ae529a4a33feb",
+   "size": 23300850
+  },
+  "curated/ticks/XAUUSD/2021/02.parquet": {
+   "blake3": "7cd20677570dc226b2bf22d69a6b655c52190ee95fc8c5355f5b8c27dd47a929",
+   "size": 24650681
+  },
+  "curated/ticks/XAUUSD/2021/03.parquet": {
+   "blake3": "a98a98faa6176c706dd0511e6919d0633463ca8d5398e3e5c318ec098faa719a",
+   "size": 31014557
+  },
+  "curated/ticks/XAUUSD/2021/04.parquet": {
+   "blake3": "1224be1feaa14a310e636779b6425d9b2d89138b06327beed99b572c4c6d054d",
+   "size": 19612631
+  },
+  "curated/ticks/XAUUSD/2021/05.parquet": {
+   "blake3": "bd60331a567b4655deda9580525e3cbcefdb6c31775599279d9c619101d963a4",
+   "size": 21240083
+  },
+  "curated/ticks/XAUUSD/2021/06.parquet": {
+   "blake3": "6c1107e39a7490ba638c11dd4b7a59c55cebb7ee454cf3b54882d157659f7c1a",
+   "size": 21434816
+  },
+  "curated/ticks/XAUUSD/2021/07.parquet": {
+   "blake3": "8c5dc5fac98f15ec0e24f7e55c5002d956f51bb5dd739306a6f7a596b21556a8",
+   "size": 16624696
+  },
+  "curated/ticks/XAUUSD/2021/08.parquet": {
+   "blake3": "b54fe78afd5fe3c8e5aab4924a8db7abceb308c9a32347d315a0190c8b3032fa",
+   "size": 16825304
+  },
+  "curated/ticks/XAUUSD/2021/09.parquet": {
+   "blake3": "cabd2436d5fd995e37f99beaf843a968ed33fc148e98e2850ecbb3db0ddf88ec",
+   "size": 20751627
+  },
+  "curated/ticks/XAUUSD/2021/10.parquet": {
+   "blake3": "7f36b0ae1dc92ba5b7a8fa9fdb110028f74fd84ba8aa68a24105c3e31dd12a96",
+   "size": 20184677
+  },
+  "curated/ticks/XAUUSD/2021/11.parquet": {
+   "blake3": "ed0f6587893eb3d414aa24f14873e760c31b7cce58ce1eed0901e990b81b50d6",
+   "size": 20854875
+  },
+  "curated/ticks/XAUUSD/2021/12.parquet": {
+   "blake3": "9bfb52879e6e0d7fb982a41b53613f7393161c700f1756bffdf10a52d39d1380",
+   "size": 16895507
+  },
+  "curated/ticks/XAUUSD/2022/01.parquet": {
+   "blake3": "c5a5872f996d6b3e3b327685b72122ab25a7c6a1e4c9ba7f147a57d29cbefd82",
+   "size": 19519246
+  },
+  "curated/ticks/XAUUSD/2022/02.parquet": {
+   "blake3": "736b2c3a4cce72585aabb59bb1f5d091c8fbcd79333b0138711110e70e9c372b",
+   "size": 24133378
+  },
+  "curated/ticks/XAUUSD/2022/03.parquet": {
+   "blake3": "3b16f2680abc8781292fa1e68149139c1c962bfcebe315fc25e5dc4e07fd5bd3",
+   "size": 31961370
+  },
+  "curated/ticks/XAUUSD/2022/04.parquet": {
+   "blake3": "cec26765cb79d3fa5e5a60d762ea2f4121509b4b2a1228ee0e8afc7b3f138f9c",
+   "size": 23679767
+  },
+  "curated/ticks/XAUUSD/2022/05.parquet": {
+   "blake3": "f8a7f33a947e0deff1bfca2504caccac73ab4038c1ef9146d29726f1fe9ca158",
+   "size": 23480794
+  },
+  "curated/ticks/XAUUSD/2022/06.parquet": {
+   "blake3": "daf6f67758d9159bcdfc2352462634ca4292bf5e2a353e622465dd69ea61b27f",
+   "size": 21261439
+  },
+  "curated/ticks/XAUUSD/2022/07.parquet": {
+   "blake3": "599500522d48c24540dce06fad3162bb83cbb0282337245af62ec548e8ce0b26",
+   "size": 22489234
+  },
+  "curated/ticks/XAUUSD/2022/08.parquet": {
+   "blake3": "05648080e44b6c3103125eac9056acd7875cc409366900ab82b9c45244da09ed",
+   "size": 21597161
+  },
+  "curated/ticks/XAUUSD/2022/09.parquet": {
+   "blake3": "54db45f7ffdfeba6cb848fa0c70ffdf6af554a65d83d8d037ac3604dc3ab021e",
+   "size": 26118588
+  },
+  "curated/ticks/XAUUSD/2022/10.parquet": {
+   "blake3": "c6ad7dd35ecdab7ba8946fec28004a14ce2236a3050c32e73220755be3e7e7f4",
+   "size": 22896960
+  },
+  "curated/ticks/XAUUSD/2022/11.parquet": {
+   "blake3": "caaabe078c5bbd5c7522ae1ed77064fba1b5eed3772079240a97a3092d3b1704",
+   "size": 18644511
+  },
+  "curated/ticks/XAUUSD/2022/12.parquet": {
+   "blake3": "71b3c0a92c667680d72ea1b0ee2352cb715519cc8b3164debedbe72ea7d0e5d7",
+   "size": 16118464
+  },
+  "curated/ticks/XAUUSD/2023/01.parquet": {
+   "blake3": "840eeaba756e80fbc3f04c244a9c697cee73d04b082af6b4108af86aa03c5da5",
+   "size": 16755478
+  },
+  "curated/ticks/XAUUSD/2023/02.parquet": {
+   "blake3": "060ceee81dfd6e5788582682947712358ebd74d5d1aa9e6668d6359bd91dfcc7",
+   "size": 15211754
+  },
+  "curated/ticks/XAUUSD/2023/03.parquet": {
+   "blake3": "2c06ab0a3040d5d0313f9731d30d279164cc7bc0186e2d7ab2e11b13bda88f2d",
+   "size": 20988381
+  },
+  "curated/ticks/XAUUSD/2023/04.parquet": {
+   "blake3": "35dba1d047ca1f3f1cc1a71e9962a9d6d0ab8f1fbb0d8a887c1d144a8d314718",
+   "size": 14093376
+  },
+  "curated/ticks/XAUUSD/2023/05.parquet": {
+   "blake3": "515f7b5e75190e2550cbdb557e8fb57ab93d290d03baab51744b54528b7d5d0b",
+   "size": 17816139
+  },
+  "curated/ticks/XAUUSD/2023/06.parquet": {
+   "blake3": "6a2897270fecfb46645d178bcfed683e938fc5251f7eb1ce6855b9c33138e9ee",
+   "size": 14122335
+  },
+  "curated/ticks/XAUUSD/2023/07.parquet": {
+   "blake3": "daef5d62dc2d80fb06b47326895886b3e881836dff1fe020a3f2837ee659dd6e",
+   "size": 12566047
+  },
+  "curated/ticks/XAUUSD/2023/08.parquet": {
+   "blake3": "aade8d7d234441824e6a411f54d6923945905443b56b31257ae9aaa61d001879",
+   "size": 10743294
+  },
+  "curated/ticks/XAUUSD/2023/09.parquet": {
+   "blake3": "8495928832020c6b5d321d9dec66eeee4026505f66675d5729fbfdce90fd59c6",
+   "size": 8494920
+  },
+  "curated/ticks/XAUUSD/2023/10.parquet": {
+   "blake3": "0a0f010ccd0abd2c4b5bd755db978e6d76ead0a6c475eaea40c684fcf1d8b53f",
+   "size": 13398238
+  },
+  "curated/ticks/XAUUSD/2023/11.parquet": {
+   "blake3": "587e92f8b21a2f2d8907cbf7a93ec26323fc4f1b5d4248182f224a82fca866d5",
+   "size": 11765265
+  },
+  "curated/ticks/XAUUSD/2023/12.parquet": {
+   "blake3": "0e0161ac87831b21a70466e63fb3b4b4cae185cac2b282a92ce07e19a249d536",
+   "size": 13571251
   },
   "curated/ticks/XAUUSD/2024/01.parquet": {
-   "blake3": "455a15420b8eaca858b0b05ac1e5e6b64292fcf3aedf3bf8dd80e076017474b3",
-   "size": 3254013
+   "blake3": "f42d63b2aa4a93da23265df98b0dcec69d2bf5919784cf0eef602e654295d36c",
+   "size": 14873095
+  },
+  "curated/ticks/XAUUSD/2024/02.parquet": {
+   "blake3": "8f6ef9cef00fbbe76a68a3a7dcc3781de2957291c3184041ee4b5c60d2a07041",
+   "size": 10257681
+  },
+  "curated/ticks/XAUUSD/2024/03.parquet": {
+   "blake3": "3bf1267b10061b2e4a562ef780ecd4dcec416a294f6a528374f9b75df266fac8",
+   "size": 13566866
+  },
+  "curated/ticks/XAUUSD/2024/04.parquet": {
+   "blake3": "69c0fb88f3bab40c0838853a65f48920fd20348a539aa23c2af9f98bebc12ae4",
+   "size": 27222535
+  },
+  "curated/ticks/XAUUSD/2024/05.parquet": {
+   "blake3": "8457b11ea569504b5541fd326d1427412752487064ffc1a7c57704decd526110",
+   "size": 25512331
+  },
+  "curated/ticks/XAUUSD/2024/06.parquet": {
+   "blake3": "35596d2c120b8164c12769960c8fb4e1a9de5f14458b541f7e0475a1fd35b11a",
+   "size": 23171381
+  },
+  "curated/ticks/XAUUSD/2024/07.parquet": {
+   "blake3": "29ba24c09d6a0b561fb0d8857604636ab83070462f7f9d35c004e8aca78f1b0c",
+   "size": 27709189
+  },
+  "curated/ticks/XAUUSD/2024/08.parquet": {
+   "blake3": "f6f6da2b5ec32257ec88fe3b98e6f3e93fc41d8beb7004a4440b9ec5bbbf59bc",
+   "size": 29708642
+  },
+  "curated/ticks/XAUUSD/2024/09.parquet": {
+   "blake3": "4d05b126d07b5b3c7e804a46f91fa92c4fa7ba9bed54b705829053cee7151c63",
+   "size": 25772959
+  },
+  "curated/ticks/XAUUSD/2024/10.parquet": {
+   "blake3": "7e6ef62b75da49fe07e03b0b8d02253a9686668b6aa3a7d5b5050ede89a13688",
+   "size": 27490538
+  },
+  "curated/ticks/XAUUSD/2024/11.parquet": {
+   "blake3": "c46024db26f6d61ab3f72ae5397c8b70b79f7a6f7c970d25b9aeba30538f3367",
+   "size": 29324635
+  },
+  "curated/ticks/XAUUSD/2024/12.parquet": {
+   "blake3": "d1c5aca8b6d72ede5cfa48bc035f6772402a809c456224e319f6577e1c4c2468",
+   "size": 24304659
+  },
+  "curated/ticks/XAUUSD/2025/01.parquet": {
+   "blake3": "caded7e0cab42f1d40eac81567da18e6ea9b0a53276b3c42c14f28611f9f931d",
+   "size": 27127859
+  },
+  "curated/ticks/XAUUSD/2025/02.parquet": {
+   "blake3": "85bdbf72df59be4fc7b9660dc50f3ab2cafd50357cb052e878b8cac440b99bc1",
+   "size": 27473065
+  },
+  "curated/ticks/XAUUSD/2025/03.parquet": {
+   "blake3": "fe579ee075fddb88198853fbdb058f28421cf432f623279e5e6fd1178a74b013",
+   "size": 25670685
+  },
+  "curated/ticks/XAUUSD/2025/04.parquet": {
+   "blake3": "05a59cbe584b2a13049567100bfe64d30c6e5bfeb695cdc21d79b740a95e0ff9",
+   "size": 32534712
+  },
+  "curated/ticks/XAUUSD/2025/05.parquet": {
+   "blake3": "a79b1d8f42803c1d7ed0d49675f0caecd4b9dae86c40b917b7ea3dc7051bcc9a",
+   "size": 27962662
+  },
+  "curated/ticks/XAUUSD/2025/06.parquet": {
+   "blake3": "39c6683febc91cfa73c08bf37872c4b72e2d7d20e5103667fd395cd46c85ad0b",
+   "size": 24022626
+  },
+  "curated/ticks/XAUUSD/2025/07.parquet": {
+   "blake3": "83364128b91c03fac0cfabb2ff87b787eebfe33060d620720971fdc63f321ffa",
+   "size": 20818709
+  },
+  "curated/ticks/XAUUSD/2025/08.parquet": {
+   "blake3": "255dc55760c2f3c37b47b65efd7c60d1ad693bf21bd20e19a22f9b8170bd6434",
+   "size": 21023918
+  },
+  "curated/ticks/XAUUSD/2025/09.parquet": {
+   "blake3": "fe8acce140f2122af84f86b6bc09392bbe48fb707a13c9f3eb9d5986103c0c64",
+   "size": 28412450
+  },
+  "curated/ticks/XAUUSD/2025/10.parquet": {
+   "blake3": "6b0efd976805db094841769a296b5084fda8fd0bfdf48b879e330c018284e95b",
+   "size": 48897730
+  },
+  "curated/ticks/XAUUSD/2025/11.parquet": {
+   "blake3": "28fe86378984ffe9243ab2890486ef61a94a44f2c330701dcbda1f10d1fb9d94",
+   "size": 33540034
+  },
+  "curated/ticks/XAUUSD/2025/12.parquet": {
+   "blake3": "0c7f9e07e8652847e353ca72ed63ff496034a882812f72295472fd9575525478",
+   "size": 40168327
+  },
+  "curated/ticks/XAUUSD/2026/01.parquet": {
+   "blake3": "23c2bf20a73fc4c306c64ee6721a34568ab0b08b615ec540de4ae00abc2bb433",
+   "size": 48887905
+  },
+  "curated/ticks/XAUUSD/2026/02.parquet": {
+   "blake3": "5185097704c6773f12aca358307e0d58419355ac0ee5ec515b0c143253ed91fc",
+   "size": 43108086
+  },
+  "curated/ticks/XAUUSD/2026/03.parquet": {
+   "blake3": "33348f6d4738a32bcbf30f569ea5807ed518500554328669c83cf42faa3065a1",
+   "size": 53659891
+  },
+  "curated/ticks/XAUUSD/2026/04.parquet": {
+   "blake3": "100f7e068d8d66bd60fcd2716e9a10413c486e2f9f1115c277728a986320c4a0",
+   "size": 39456298
+  },
+  "curated/ticks/XAUUSD/2026/05.parquet": {
+   "blake3": "b2ffe9b8ec0f1f23436ec4ff51e178be45c8113b33e9fede64a3355c59cf9839",
+   "size": 41178408
+  },
+  "curated/ticks/XAUUSD/2026/06.parquet": {
+   "blake3": "4e30e10beb4c6cf6fdd62f16ca327892e0bb0a98b5180f17c3aa28992f84cf74",
+   "size": 42527890
+  },
+  "curated/ticks/XAUUSD/2026/07.parquet": {
+   "blake3": "758ce9e25bb95c1292d691ebf1fcbf1c3c2c5c24133bc16c8bd8c164003a4796",
+   "size": 30860608
   }
  },
- "manifest_hash": "84cd1e33a03e58a3df5559ab2411116b05e5c04e858c50c473d046aba7681f9f",
+ "manifest_hash": "f1bf784cfcd45e80ffdf7fc7c80a9e5d19cd6e21c9552b74e0a3a53c46ebf151",
  "version": 1
 }
