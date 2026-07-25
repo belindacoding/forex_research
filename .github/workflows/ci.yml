@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: make check
+
+  protected-paths:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 标记受保护路径变更
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          CHANGED=$(git diff --name-only "$BASE"...HEAD)
+          PROTECTED='^(engine/|data/|symbols/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
+          HITS=$(echo "$CHANGED" | grep -E "$PROTECTED" || true)
+          if [ -n "$HITS" ]; then
+            {
+              echo "## ⛔ 本 PR 触及受保护路径，需 code owner 批准后方可合并"
+              echo ""
+              echo '```'
+              echo "$HITS"
+              echo '```'
+              echo ""
+              echo "合并强制由分支保护 + CODEOWNERS 执行（docs/github-branch-protection.md）。"
+              echo "若你是 strategy-agent：请改为在 docs/engine-change-requests/ 提交变更请求。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "本 PR 未触及受保护路径。" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  ruleset-freshness:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: FTMO ruleset verified_on 时效检查（>90 天告警）
+        run: |
+          # M4 交付 rulesets/ 目录后此检查生效；当前为占位，找不到文件时跳过
+          if compgen -G "rulesets/*.yaml" > /dev/null 2>&1; then
+            uv run python tools/check_ruleset_freshness.py rulesets/ || echo "::warning::存在超过 90 天未核实的 FTMO ruleset"
+          else
+            echo "rulesets/ 尚未创建（M4 交付），跳过"
+          fi

@@ -1,0 +1,79 @@
+# XAUUSD Symbol Registry（PROJECT_SPEC.md §7.1）
+# ⚠️ null 字段 = 待核实。从 FTMO 账户 MT5 的 symbol specification 查得后填入，
+#    不得凭记忆填写。校验器（make check）会列出全部待核实项。
+symbol: XAUUSD
+asset_class: metal
+base_ccy: XAU
+quote_ccy: USD
+profit_ccy: USD
+margin_ccy: USD
+
+tick_size: 0.01
+tick_value: 1.0
+contract_size: 100
+min_lot: 0.01
+lot_step: 0.01
+max_lot: null                      # [需核实] MT5 specification
+stops_level_points: null           # [需核实]
+freeze_level_points: null          # [需核实]
+filling_modes: [IOC]               # [需核实] 以 MT5 specification 为准
+account_margin_mode: hedging
+
+swap:
+  mode: points
+  long: null                       # [需核实]
+  short: null                      # [需核实]
+  triple_day: null                 # [需核实] 周三或周五，随经纪商而异，不得假设
+  charge_time: "17:00 America/New_York"
+
+spec_valid_from: "2026-07-25"
+broker_aliases:
+  ftmo: XAUUSD
+
+futures_anchor:
+  exchange: COMEX
+  root: GC
+  settlement_window: "13:29:00-13:30:00 America/New_York"
+  maintenance_break: "17:00-18:00 America/New_York"
+
+sessions:
+  - {id: asia,    tz: Asia/Tokyo,       open: "09:00", close: "15:00"}
+  - {id: london,  tz: Europe/London,    open: "08:00", close: "16:30"}
+  - {id: ny,      tz: America/New_York, open: "08:00", close: "17:00"}
+
+structural_events:
+  - id: lbma_am
+    schedule: "10:30 Europe/London"
+    kind: benchmark_auction
+    source_url: "https://www.lbma.org.uk/prices-and-data/lbma-gold-price"
+    last_verified: 2026-07-24
+  - id: lbma_pm
+    schedule: "15:00 Europe/London"
+    kind: benchmark_auction
+    source_url: "https://www.lbma.org.uk/prices-and-data/lbma-gold-price"
+    last_verified: 2026-07-24
+  - id: comex_settle
+    schedule: "13:30 America/New_York"
+    kind: futures_settlement
+    source_url: "https://www.cmegroup.com/markets/metals/precious/gold.contractSpecs.html"
+    last_verified: null            # [需核实] 对照 CME settlement procedures 后填日期
+
+regime_breaks:
+  - {id: lbma_electronic,   start: 2015-03-20, end: null,
+     reason: "LBMA 定盘改电子拍卖"}
+  - {id: covid_liquidity,   start: 2020-02-24, end: 2020-05-31,
+     reason: "COVID 流动性危机，伦敦-纽约实物物流中断"}
+  - {id: ukraine_sanctions, start: 2022-02-24, end: null,
+     reason: "俄乌冲突与制裁，央行购金加速"}
+  - {id: fed_hiking,        start: 2022-03-16, end: 2023-07-26,
+     reason: "激进加息，实际利率-黄金经典关系失效"}
+  - {id: cb_gold_regime,    start: 2024-01-01, end: null,
+     reason: "央行购金主导的 regime"}
+
+data_sources:
+  tick: {provider: dukascopy, symbol: XAUUSD, start: 2003-05-05}
+  macro:
+    - {provider: fred, series: DFII10}
+    - {provider: eodhd, symbol: DXY.INDX}
+
+market_structure_doc: docs/market-structure/xauusd.md

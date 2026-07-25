@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.hypothesis/
+
+# 数据不入库（manifest.json 入库）
+data/raw/*
+data/curated/*
+data/personal/*
+!data/raw/.gitkeep
+!data/curated/.gitkeep
+!data/personal/.gitkeep
+
+# run 产物不入库（meta 摘要由 ledger 引用）
+runs/*
+!runs/.gitkeep
+
+# macOS
+.DS_Store

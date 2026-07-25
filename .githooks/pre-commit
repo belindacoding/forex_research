@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# CRUCIBLE 角色权限检查 — 提示层。
+# 真正的强制在远端受保护分支 + CODEOWNERS（PROJECT_SPEC.md §2）。
+# 角色通过环境变量声明：export CRUCIBLE_ROLE=engine-maintainer|data-ingestor|strategy-agent
+set -euo pipefail
+
+ROLE="${CRUCIBLE_ROLE:-strategy-agent}"
+
+# 各角色可写路径前缀（与 PROJECT_SPEC.md §2 的角色矩阵一致）
+case "$ROLE" in
+  engine-maintainer)
+    ALLOWED=("engine/" "symbols/" "mql5/include/" "tools/" ".github/" ".githooks/"
+             "docs/" "tests/" "CLAUDE.md" "PROJECT_SPEC.md" "Makefile"
+             "pyproject.toml" "uv.lock" ".gitignore" "README.md" "conftest.py")
+    ;;
+  data-ingestor)
+    ALLOWED=("data/")
+    ;;
+  strategy-agent)
+    ALLOWED=("hypotheses/" "strategies/" "research/" "mql5/experts/"
+             "docs/market-structure/" "docs/engine-change-requests/")
+    ;;
+  *)
+    echo "✗ 未知角色: $ROLE" >&2; exit 1 ;;
+esac
+
+# runs/ 对所有角色禁止手工提交（runtime 产物不入库）
+FORBIDDEN_ALWAYS=("runs/")
+
+violations=()
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  # 空目录占位文件对任何角色放行
+  [[ "$f" == *"/.gitkeep" ]] && continue
+  for p in "${FORBIDDEN_ALWAYS[@]}"; do
+    if [[ "$f" == "$p"* && "$f" != "$p.gitkeep" ]]; then
+      violations+=("$f  （runs/ 由 runtime 独占，不入库）"); continue 2
+    fi
+  done
+  ok=false
+  for p in "${ALLOWED[@]}"; do
+    [[ "$f" == "$p"* ]] && ok=true && break
+  done
+  # ledger/ 允许提交（追加内容需过 CI 哈希链校验，M3 起生效）
+  [[ "$f" == "ledger/"* ]] && ok=true
+  $ok || violations+=("$f")
+done < <(git diff --cached --name-only)
+
+if [ ${#violations[@]} -gt 0 ]; then
+  echo "✗ pre-commit 拒绝：角色 [$ROLE] 无权修改以下路径：" >&2
+  printf '    %s\n' "${violations[@]}" >&2
+  echo "" >&2
+  echo "  引擎类变更请在 docs/engine-change-requests/ 提交变更请求，等待人工审批；" >&2
+  echo "  确为 engine-maintainer 工作时：export CRUCIBLE_ROLE=engine-maintainer" >&2
+  echo "  （本 hook 只是提示层，最终强制在远端受保护分支。）" >&2
+  exit 1
+fi
