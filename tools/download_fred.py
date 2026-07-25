@@ -37,23 +37,42 @@ def main() -> int:
         print("✗ 需要 FRED_API_KEY 环境变量（免费申请，见本文件 docstring）", file=sys.stderr)
         return 1
 
-    obs, offset = [], 0
-    while True:
-        r = httpx.get(
-            "https://api.stlouisfed.org/fred/series/observations",
-            params={
-                "series_id": args.series, "api_key": key, "file_type": "json",
-                "realtime_start": "1776-07-04", "realtime_end": "9999-12-31",
-                "limit": 100_000, "offset": offset,
-            },
-            timeout=120.0,
-        )
-        r.raise_for_status()
-        batch = r.json()["observations"]
-        obs.extend(batch)
-        if len(batch) < 100_000:
-            break
-        offset += len(batch)
+    # ALFRED 限单次请求 ≤2000 个 vintage → 按 realtime 区间 5 年分窗，
+    # 窗口边界截断的 vintage 由 merge_clipped_vintages 合并
+    obs = []
+    this_year = datetime.now(UTC).year
+    windows = []
+    start = "1776-07-04"
+    for y in range(2000, this_year + 1, 5):
+        windows.append((start, f"{y + 4}-12-31"))
+        start = f"{y + 5}-01-01"
+    windows[-1] = (windows[-1][0], "9999-12-31")
+
+    for rs, re_ in windows:
+        offset = 0
+        while True:
+            r = httpx.get(
+                "https://api.stlouisfed.org/fred/series/observations",
+                params={
+                    "series_id": args.series, "api_key": key, "file_type": "json",
+                    "realtime_start": rs, "realtime_end": re_,
+                    "limit": 100_000, "offset": offset,
+                },
+                timeout=120.0,
+            )
+            if r.status_code == 400 and (
+                "does not exist in ALFRED" in r.text or "no data" in r.text.lower()
+            ):
+                break  # 该窗口早于序列进入 ALFRED
+            r.raise_for_status()
+            batch = r.json()["observations"]
+            obs.extend(batch)
+            if len(batch) < 100_000:
+                break
+            offset += len(batch)
+
+    from engine.data.macro import merge_clipped_vintages
+    obs = merge_clipped_vintages(obs)
 
     ingested = int(datetime.now(UTC).timestamp() * 1000)
     df = alfred_observations_to_frame(obs, ingested)

@@ -70,6 +70,36 @@ def alfred_observations_to_frame(observations: list[dict], ingested_at_ms: int) 
     return pl.DataFrame(out, schema=MACRO_SCHEMA).sort(["event_time", "vintage"])
 
 
+def merge_clipped_vintages(observations: list[dict]) -> list[dict]:
+    """合并 ALFRED 分窗请求在窗口边界截断的 vintage。
+
+    ALFRED 单次请求限 2000 个 vintage，必须按 realtime 区间分窗拉取；
+    跨窗口存续的观测会在每个窗口各返回一行，realtime_start 被截断到
+    窗口起点。合并规则：同一 (date, value) 且前一行的 realtime_end
+    与后一行的 realtime_start 相邻（±1 天）→ 视为同一 vintage，
+    realtime_start 取最早值。
+
+    已知局限：若某观测恰在窗口边界当天被修订回完全相同的值，会被
+    误并为一条——对状态变量研究无实质影响，记录在此以示知情。
+    """
+    from datetime import date as _date
+
+    def _d(s: str) -> _date:
+        return _date.fromisoformat(s)
+
+    obs = sorted(observations, key=lambda o: (o["date"], o["realtime_start"]))
+    out: list[dict] = []
+    for o in obs:
+        if out:
+            p = out[-1]
+            if (p["date"] == o["date"] and p["value"] == o["value"]
+                    and (_d(o["realtime_start"]) - _d(p["realtime_end"])).days <= 1):
+                p["realtime_end"] = o["realtime_end"]
+                continue
+        out.append(dict(o))
+    return out
+
+
 def validate_macro_frame(df: pl.DataFrame) -> None:
     """契约校验：四列齐全、available_at ≥ event_time。"""
     missing = set(MACRO_SCHEMA) - set(df.columns)

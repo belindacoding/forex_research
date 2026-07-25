@@ -140,6 +140,22 @@ def test_alfred_keeps_revision_history():
     assert set(df["vintage"].to_list()) == {"2024-01-16", "2024-02-15"}
 
 
+def test_merge_clipped_vintages():
+    from engine.data.macro import merge_clipped_vintages
+    obs = [
+        # 同一 vintage 被窗口边界切成两段（值相同、realtime 相邻）→ 合并
+        {"date": "2024-01-15", "value": "1.80", "realtime_start": "2024-01-16", "realtime_end": "2024-12-31"},
+        {"date": "2024-01-15", "value": "1.80", "realtime_start": "2025-01-01", "realtime_end": "2025-02-14"},
+        # 真实修订（值不同）→ 保留
+        {"date": "2024-01-15", "value": "1.85", "realtime_start": "2025-02-15", "realtime_end": "9999-12-31"},
+    ]
+    merged = merge_clipped_vintages(obs)
+    assert len(merged) == 2
+    assert merged[0]["realtime_start"] == "2024-01-16"
+    assert merged[0]["realtime_end"] == "2025-02-14"
+    assert merged[1]["value"] == "1.85"
+
+
 def test_validate_macro_frame_rejects_future_leak():
     df = pl.DataFrame({
         "event_time": [100], "available_at": [50],   # 早于 event_time → 未来函数隐患
