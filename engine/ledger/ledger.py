@@ -4,6 +4,11 @@
 blake3——哈希链使"只登记成功的试验"或事后篡改在 `verify_chain()` 下必然
 暴露。写入用 O_APPEND + flock：并发 append 不交错。
 
+行间哈希链无法发现**截断攻击**（删掉或改写最后 N 行后链仍自洽），因此
+每次 append 同步原子更新 `trials.jsonl.head`（末行 blake3）；verify 校验
+链尾 == head。head 与 jsonl 需同时伪造才能通过本地校验，CI 侧另存 head
+副本做第二道对账（M3 后续接入 .github workflow）。
+
 本模块由引擎进程独占调用（§2 runtime 角色）；任何 agent 不得手工写
 ledger 文件。DSR 的试验数 N = hypothesis family 内全部条目（含
 failed / abandoned），由 `count_family()` 提供。
@@ -34,11 +39,12 @@ class LedgerError(Exception):
 class TrialLedger:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self.head_path = self.path.with_suffix(self.path.suffix + ".head")
 
     # ---------- 写 ----------
 
     def append(self, entry: dict) -> dict:
-        """补全 ts 与 prev_hash 后追加一行，返回落盘的完整条目。"""
+        """补全 ts 与 prev_hash 后追加一行并原子更新 head，返回落盘条目。"""
         missing = [k for k in _REQUIRED if k not in entry]
         if missing:
             raise LedgerError(f"ledger 条目缺字段: {missing}")
@@ -50,13 +56,19 @@ class TrialLedger:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             entry["prev_hash"] = self._last_line_hash()
-            line = json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n"
-            os.write(fd, line.encode())
+            raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode()
+            os.write(fd, raw + b"\n")
             os.fsync(fd)
+            self._write_head(blake3(raw).hexdigest())
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
         return entry
+
+    def _write_head(self, digest: str) -> None:
+        tmp = self.head_path.with_suffix(".tmp")
+        tmp.write_text(digest + "\n")
+        os.replace(tmp, self.head_path)   # 原子替换
 
     def _last_line_hash(self) -> str:
         if not self.path.exists() or self.path.stat().st_size == 0:
@@ -81,8 +93,10 @@ class TrialLedger:
         return out
 
     def verify_chain(self) -> int:
-        """校验哈希链，返回条目数；断链/篡改 → LedgerError。"""
+        """校验哈希链与受保护 head，返回条目数；断链/篡改/截断 → LedgerError。"""
         if not self.path.exists():
+            if self.head_path.exists():
+                raise LedgerError("ledger 文件缺失但 head 存在——文件被删除")
             return 0
         prev = GENESIS
         n = 0
@@ -98,10 +112,23 @@ class TrialLedger:
                         f"prev_hash={entry.get('prev_hash')!r} != {prev!r}")
                 prev = blake3(raw).hexdigest()
                 n += 1
+        if n > 0:
+            if not self.head_path.exists():
+                raise LedgerError("head 文件缺失——无法排除截断攻击")
+            head = self.head_path.read_text().strip()
+            if head != prev:
+                raise LedgerError(
+                    f"链尾与 head 不一致（末行被改写或删除）: {prev} != {head}")
         return n
 
-    def is_registered(self, trial_id: str) -> bool:
-        return any(e["trial_id"] == trial_id for e in self.entries())
+    def is_registered(self, trial_id: str, config_hash: str) -> bool:
+        """运行入口门禁：该 trial_id 必须存在 status=registered 且
+        config_hash 匹配的登记行——failed/abandoned 等状态行不算登记，
+        换 config 重跑必须重新登记。"""
+        return any(e["trial_id"] == trial_id
+                   and e["config_hash"] == config_hash
+                   and e["status"] == "registered"
+                   for e in self.entries())
 
     def count_family(self, hypothesis_id: str) -> int:
         """DSR 试验数 N：该 hypothesis 的全部 registered 条目（含失败/放弃）。"""

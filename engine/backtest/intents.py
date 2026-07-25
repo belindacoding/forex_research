@@ -6,6 +6,7 @@ Intent 用 R 计量，不用手数——手数换算、取整与拒单全部在�
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal, Union
 
@@ -18,11 +19,30 @@ class Open:
     tp_price: float | None
     tag: str
 
+    def __post_init__(self) -> None:
+        # Literal 无运行时约束——策略侧传 direction=2 会把 PnL 直接放大，
+        # 必须在构造时拒绝（Codex 审查 2026-07-25）
+        if self.direction not in (1, -1):
+            raise ValueError(f"direction 必须为 +1/-1: {self.direction!r}")
+        if not (math.isfinite(self.size_r) and self.size_r > 0):
+            raise ValueError(f"size_r 必须为正有限数: {self.size_r!r}")
+        if not (math.isfinite(self.sl_price) and self.sl_price > 0):
+            raise ValueError(f"sl_price 必须为正有限数: {self.sl_price!r}")
+        if self.tp_price is not None and not (
+                math.isfinite(self.tp_price) and self.tp_price > 0):
+            raise ValueError(f"tp_price 必须为正有限数或 None: {self.tp_price!r}")
+        if not self.tag:
+            raise ValueError("tag 不得为空")
+
 
 @dataclass(frozen=True)
 class Close:
     tag: str
     fraction: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.fraction) and 0.0 < self.fraction <= 1.0):
+            raise ValueError(f"fraction 必须在 (0, 1]: {self.fraction!r}")
 
 
 @dataclass(frozen=True)
@@ -30,6 +50,12 @@ class Modify:
     tag: str
     sl_price: float | None
     tp_price: float | None
+
+    def __post_init__(self) -> None:
+        for name in ("sl_price", "tp_price"):
+            v = getattr(self, name)
+            if v is not None and not (math.isfinite(v) and v > 0):
+                raise ValueError(f"{name} 必须为正有限数或 None: {v!r}")
 
 
 Intent = Union[Open, Close, Modify]

@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 import pytest
 
 from engine.backtest import (
-    Close, Modify, Open, RiskConfig, ScheduledIntent, Tick, TickExecutor,
+    AccountConfig, Close, Modify, Open, RiskConfig, ScheduledIntent, Tick,
+    TickExecutor,
 )
 from engine.cost import CostConfig, CostModel
 from engine.registry import SymbolSpec
@@ -45,13 +46,16 @@ def _spec(**over) -> SymbolSpec:
     return SymbolSpec.model_validate(base)
 
 
-def _executor(spec=None, commission=0.0, slippage_k=None, sigma=0.0) -> TickExecutor:
+def _executor(spec=None, commission=0.0, slippage_k=None, sigma=0.0,
+              balance=1_000_000.0, leverage=100.0) -> TickExecutor:
     spec = spec or _spec()
     cost = CostModel(
         CostConfig(commission_per_side_usd_per_lot=commission,
                    slippage_k=slippage_k or {"market": 0.0, "stop": 0.0}),
         swap=spec.swap, tick_value=spec.tick_value, tick_size=spec.tick_size)
-    return TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), sigma_ticks=sigma)
+    return TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0),
+                        AccountConfig(balance_usd=balance, leverage=leverage),
+                        sigma_ticks=sigma)
 
 
 T0 = _ms(2026, 7, 21, 10, 0)  # 周二 10:00 UTC（盘中）
@@ -168,12 +172,65 @@ def test_below_min_lot_rejected():
 
 def test_stops_level_rejected():
     spec = _spec(stops_level_points=50)
-    near = Open(direction=1, size_r=1.0, sl_price=2000.00, tp_price=None, tag="t1")
-    res = _executor(spec).run(                     # SL 距 Ask 仅 5 ticks < 50
+    near = Open(direction=1, size_r=1.0, sl_price=1999.60, tp_price=None, tag="t1")
+    res = _executor(spec).run(                     # SL 距 Bid 35 ticks < 50
         [Tick(T0, 1999.95, 2000.05), Tick(T0 + 1000, 1999.95, 2000.05)],
         [ScheduledIntent(T0, near)])
     [d] = res.decisions
     assert d.action == "reject" and d.reject_reason == "stops_level"
+
+
+def test_sl_inside_spread_rejected():
+    """多头 SL 落在 spread 内（Bid < SL < Ask）必须拒单——MT5 会拒绝同样的
+    单（校验相对 Bid），旧实现相对 Ask 校验会接受并在下一 tick 立即止损，
+    破坏 parity（Codex 审查 2026-07-25）。"""
+    inside = Open(direction=1, size_r=1.0, sl_price=2000.02, tp_price=None, tag="t1")
+    res = _executor().run(
+        [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+        [ScheduledIntent(T0, inside)])
+    [d] = res.decisions
+    assert d.action == "reject" and d.reject_reason == "invalid_stops"
+
+
+def test_insufficient_margin_rejected():
+    # 0.95 lot × 100 × ~2000 / 杠杆100 ≈ $1,900 保证金；余额只给 $1,000
+    res = _executor(balance=1_000.0).run(
+        [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+        [ScheduledIntent(T0, LONG)])
+    [d] = res.decisions
+    assert d.action == "reject" and d.reject_reason == "insufficient_margin"
+
+
+def test_margin_accumulates_across_positions():
+    # 每仓约 $1,900，余额 $4,000：前两仓过、第三仓拒
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)]
+    sched = [ScheduledIntent(T0, Open(1, 1.0, 1999.00, None, f"t{i}")) for i in range(3)]
+    res = _executor(balance=4_000.0).run(ticks, sched)
+    assert [d.action for d in res.decisions] == ["open", "open", "reject"]
+    assert res.decisions[2].reject_reason == "insufficient_margin"
+
+
+def test_unverified_spec_fields_fail_closed():
+    """stops_level/freeze_level/max_lot 为 null（未核实）时构造即拒绝——
+    未知 broker 限制不得当作无限制（§11 禁令 11）。"""
+    spec = _spec(stops_level_points=None)
+    with pytest.raises(ValueError, match="待核实"):
+        _executor(spec)
+
+
+def test_invalid_intents_rejected_at_construction():
+    """Literal 无运行时约束：direction=2 会把 PnL 放大 2 倍，fraction=10
+    会平出 10 倍仓位——必须在 Intent 构造时拒绝（Codex 审查 2026-07-25）。"""
+    with pytest.raises(ValueError):
+        Open(direction=2, size_r=1.0, sl_price=1999.0, tp_price=None, tag="x")
+    with pytest.raises(ValueError):
+        Open(direction=1, size_r=-1.0, sl_price=1999.0, tp_price=None, tag="x")
+    with pytest.raises(ValueError):
+        Close("x", fraction=10.0)
+    with pytest.raises(ValueError):
+        Close("x", fraction=0.0)
+    with pytest.raises(ValueError):
+        Modify("x", sl_price=float("nan"), tp_price=None)
 
 
 def test_duplicate_and_unknown_tag_rejected():

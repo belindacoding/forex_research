@@ -89,8 +89,9 @@ class MarketHours:
             out.append((dt_to_utc_ms(a), dt_to_utc_ms(b)))
         return tuple(out)
 
-    def open_intervals_ms(self, t0_ms: int, t1_ms: int) -> list[tuple[int, int]]:
-        """[t0, t1) 内的开放区间，跨午夜相邻区间已合并。"""
+    def _merged_intervals_ms(self, t0_ms: int, t1_ms: int) -> list[tuple[int, int]]:
+        """与 [t0, t1) 相交的**完整**开放区间（跨午夜合并，不做窗口截断）——
+        区间右端点保证是真实收盘时刻。"""
         d = (utc_ms_to_dt(t0_ms).astimezone(self.tz).date() - timedelta(days=1))
         end_d = utc_ms_to_dt(t1_ms).astimezone(self.tz).date() + timedelta(days=1)
         merged: list[list[int]] = []
@@ -101,23 +102,35 @@ class MarketHours:
                 else:
                     merged.append([a, b])
             d += timedelta(days=1)
-        return [(max(a, t0_ms), min(b, t1_ms)) for a, b in merged
-                if b > t0_ms and a < t1_ms]
+        # 末区间可能恰好触及扫描边界（周中晚间时段结束于次日 00:00 并与
+        # 次日日间时段相连）——继续扫描直到右端是真实收盘
+        while merged and merged[-1][1] >= dt_to_utc_ms(
+                wall_to_utc(end_d + timedelta(days=1), time(0, 0), self.tz)):
+            end_d += timedelta(days=1)
+            for a, b in self._day_intervals_ms(end_d):
+                if merged and a <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], b)
+                else:
+                    merged.append([a, b])
+        return [(a, b) for a, b in merged if b > t0_ms and a < t1_ms]
+
+    def open_intervals_ms(self, t0_ms: int, t1_ms: int) -> list[tuple[int, int]]:
+        """[t0, t1) 内的开放区间，跨午夜相邻区间已合并。"""
+        return [(max(a, t0_ms), min(b, t1_ms))
+                for a, b in self._merged_intervals_ms(t0_ms, t1_ms)]
 
     def liquid_intervals_ms(self, t0_ms: int, t1_ms: int,
                             preclose_min: int = PRECLOSE_BAND_MIN) -> list[tuple[int, int]]:
         """开放区间去掉每个收盘前 preclose_min 分钟的衰减宽容带（QA 用）。
 
-        每个合并后开放区间的右端点都是一次收盘（维护窗口/提前收市/周五收盘），
-        因此统一从右端裁剪即可。
+        基于未截断的完整区间裁剪：每个完整区间的右端点都是真实收盘
+        （维护窗口/提前收市/周五收盘），从右端裁 preclose_min 后再与
+        查询窗口求交——完全落在宽容带内的查询窗口因此正确得到空集。
         """
         pad = preclose_min * 60_000
         out = []
-        for a, b in self.open_intervals_ms(t0_ms - pad, t1_ms):
-            b2 = b - pad if b < t1_ms or not self.is_open(b) else b
-            # 区间右端若因 [t0,t1) 截断而非真实收盘，则不裁剪——
-            # is_open(b) 为 True 说明 b 处仍在盘中，是查询窗口截断
-            a2, b2 = max(a, t0_ms), min(b2, t1_ms)
+        for a, b in self._merged_intervals_ms(t0_ms, t1_ms):
+            a2, b2 = max(a, t0_ms), min(b - pad, t1_ms)
             if b2 > a2:
                 out.append((a2, b2))
         return out

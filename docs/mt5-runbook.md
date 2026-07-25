@@ -25,8 +25,10 @@ bash tools/mt5/wine64.sh MetaEditor64.exe /compile:C:\\crucible\\X.mq5 /log
 # 2. 部署产物到 MQL5 树（tester 按 MQL5\Experts 相对路径找 EA）
 cp <prefix>/drive_c/crucible/X.ex5 "<prefix>/drive_c/Program Files/MetaTrader 5/MQL5/Experts/Crucible/"
 
-# 3. custom symbol 导入：python 导 CSV 到 MQL5\Files → 启动脚本导入并自退
-#    （tools/mt5/CrucibleImport.mq5：CustomSymbolCreate + CustomTicksReplace + TerminalClose）
+# 3. custom symbol 导入：导出（引擎 Quantizer 预量化到 registry tick_size，
+#    MT5 侧 digits=2 不发生二次舍入）→ 启动脚本删旧重建+全量导入并自退
+#    （tools/mt5/CrucibleImport.mq5；written != n 即失败，不接受部分写入）
+uv run python tools/mt5/export_ticks.py XAUUSD 2025-06-02 2025-06-04
 bash tools/mt5/wine64.sh terminal64.exe /portable /config:C:\\crucible\\import.ini
 
 # 4. headless tester（ShutdownTerminal=1 自动退出）
@@ -82,6 +84,11 @@ ShutdownTerminal=1
     测试是最终裁决；若不确定性出现，按规格退回 Windows VM。
 
 ## M2.5 剩余工作
+
+⚠️ **当前状态 = 环境风险裁决通过，非里程碑验收**（Codex 审查 2026-07-25
+确认此点）：SmokeTest 的 OnTick 为空，参考交易 EA、结构化决策/成交序列
+输出、runner、5 次字节一致性测试都未实现，build 也未固定。以下清单
+完成前不得声称 M2.5 验收。
 
 - [ ] 参考 EA（伦敦 15:00 开多、持有 1 小时）——含结构化决策/成交序列输出到
       `MQL5\Files\`（整数域，与 Python 侧 schema 对齐）

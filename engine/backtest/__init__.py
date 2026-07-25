@@ -1,5 +1,6 @@
 from engine.backtest.fills import (
     FILL_MODEL_VERSION,
+    AccountConfig,
     ExecResult,
     Position,
     RiskConfig,
@@ -12,7 +13,7 @@ from engine.backtest.quant import MICRO, Quantizer, to_micro
 
 __all__ = [
     "FILL_MODEL_VERSION", "MICRO",
-    "Close", "Decision", "ExecResult", "Intent", "Modify", "Open",
-    "Position", "Quantizer", "RiskConfig", "ScheduledIntent", "Tick",
+    "AccountConfig", "Close", "Decision", "ExecResult", "Intent", "Modify",
+    "Open", "Position", "Quantizer", "RiskConfig", "ScheduledIntent", "Tick",
     "TickExecutor", "TradeRecord", "to_micro",
 ]

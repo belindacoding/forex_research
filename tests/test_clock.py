@@ -78,11 +78,26 @@ def test_minutes_to_event_unknown_id():
         CK.events.minutes_to_event(_ms(2026, 1, 6, 12), "nonexistent")
 
 
-def test_comex_settle_points_to_ny_1330():
-    ts = _ms(2026, 7, 21, 10, 0)
-    m = CK.events.minutes_to_event(ts, "comex_settle")
-    target = datetime.fromtimestamp(ts / 1000 + m * 60, tz=UTC).astimezone(NY)
-    assert target.time() == time(13, 30)
+def test_unverified_event_not_exposed():
+    """comex_settle 的 last_verified 为 null（§7.1：核实前不得被使用）——
+    时钟层不得把它提供给策略（Codex 审查 2026-07-25）。"""
+    assert "comex_settle" not in CK.events.event_ids
+    assert "comex_settle" in CK.unverified_event_ids
+    with pytest.raises(KeyError):
+        CK.events.minutes_to_event(_ms(2026, 7, 21, 10, 0), "comex_settle")
+
+
+def test_ny_timezone_event_math():
+    """纽约时区事件的 DST 数学（用合成已核实事件，不碰未核实的 comex_settle）。"""
+    from engine.clock import EventCalendar
+    cal = EventCalendar.from_config([
+        {"id": "ny_settle_test", "schedule": "13:30 America/New_York",
+         "kind": "test", "last_verified": "2026-07-25"}])
+    for month in (1, 7):                       # EST 与 EDT 各验一次
+        ts = _ms(2026, month, 20, 10, 0)
+        m = cal.minutes_to_event(ts, "ny_settle_test")
+        target = datetime.fromtimestamp(ts / 1000 + m * 60, tz=UTC).astimezone(NY)
+        assert target.time() == time(13, 30)
 
 
 # ---------- 会话日历 ----------
@@ -207,6 +222,22 @@ def test_broker_clock_iana_tz():
     assert bc.server_naive_to_utc_ms(datetime(2024, 1, 16, 1, 0)) == _ms(2024, 1, 16, 0, 0)
 
 
+def test_broker_clock_dst_fallback_ambiguity():
+    """DST 回拨小时的 naive server 时间有歧义：fold 必须显式区分两个 UTC
+    瞬间，且歧义可检测（Codex 审查 2026-07-25）。2024-11-03 NY 回拨，
+    server(NY+7) 的 08:30 出现两次。"""
+    bc = BrokerClock(ny_offset_hours=7)
+    amb = datetime(2024, 11, 3, 8, 30)
+    assert bc.server_naive_is_ambiguous(amb)
+    t0 = bc.server_naive_to_utc_ms(amb, fold=0)
+    t1 = bc.server_naive_to_utc_ms(amb, fold=1)
+    assert t1 - t0 == 3_600_000                 # 两个瞬间恰差一小时
+    # 往返：两个 UTC 瞬间都映射回同一 naive server 时刻（歧义的本质）
+    assert bc.utc_ms_to_server_naive(t0) == amb
+    assert bc.utc_ms_to_server_naive(t1) == amb
+    assert not bc.server_naive_is_ambiguous(datetime(2024, 11, 3, 12, 30))
+
+
 def test_broker_clock_requires_explicit_declaration():
     with pytest.raises(ValueError):
         BrokerClock()
@@ -242,3 +273,13 @@ def test_qa_gap_after_sunday_open_is_reported():
     qa = month_qa(_ticks(ts), "XAUUSD", 2024, 7)
     assert qa.n_gaps == 1
     assert qa.gap_minutes_total == pytest.approx(60.0, abs=1.5)
+
+
+def test_qa_gap_fully_inside_preclose_band_tolerated():
+    """完全落在收盘前宽容带内部的空档不计缺口——旧实现只在查询区间跨过
+    收盘时才裁带，带内 10 分钟空档被误报（Codex 审查 2026-07-25）。
+    2024-01-16（周二）21:10–21:20 UTC = 16:10–16:20 EST，位于 17:00 EST
+    收盘前 60 分钟带内。"""
+    from engine.data.qa import month_qa
+    ts = [_ms(2024, 1, 16, 21, 10), _ms(2024, 1, 16, 21, 20)]
+    assert month_qa(_ticks(ts), "XAUUSD", 2024, 1).n_gaps == 0

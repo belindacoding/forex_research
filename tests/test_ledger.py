@@ -17,7 +17,44 @@ def test_append_and_verify_chain(tmp_path):
     for i in range(5):
         led.append(_entry(i))
     assert led.verify_chain() == 5
-    assert led.is_registered("t003") and not led.is_registered("t999")
+    assert led.is_registered("t003", "c003")
+    assert not led.is_registered("t999", "c999")
+
+
+def test_registration_binds_config_and_status(tmp_path):
+    """登记门禁：failed 状态行不算登记；config_hash 不匹配不算登记
+    （Codex 审查 2026-07-25：旧实现任何状态、任何 config 都放行）。"""
+    led = TrialLedger(tmp_path / "trials.jsonl")
+    led.append(_entry(1))
+    led.append({**_entry(2), "status": "failed"})   # 只有 failed 行，无登记行
+    assert led.is_registered("t001", "c001")
+    assert not led.is_registered("t001", "c-other")  # 换 config 必须重新登记
+    assert not led.is_registered("t002", "c002")     # failed ≠ registered
+
+
+def test_truncation_detected_by_head(tmp_path):
+    """删除或改写最后一行：行间哈希链仍自洽，必须靠受保护 head 暴露
+    （Codex 审查 2026-07-25）。"""
+    path = tmp_path / "trials.jsonl"
+    led = TrialLedger(path)
+    for i in range(4):
+        led.append(_entry(i))
+    lines = path.read_text().splitlines()
+    # 攻击 1：删掉最近一条（隐藏最近的失败试验）
+    path.write_text("\n".join(lines[:-1]) + "\n")
+    with pytest.raises(LedgerError, match="head"):
+        led.verify_chain()
+    # 攻击 2：改写最后一行（prev_hash 不变，链仍自洽）
+    doctored = json.loads(lines[-1])
+    doctored["status"] = "completed"
+    lines[-1] = json.dumps(doctored, ensure_ascii=False, sort_keys=True)
+    path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(LedgerError, match="head"):
+        led.verify_chain()
+    # 攻击 3：整个文件删除但 head 残留
+    path.unlink()
+    with pytest.raises(LedgerError, match="删除"):
+        led.verify_chain()
 
 
 def test_tamper_breaks_chain(tmp_path):

@@ -92,21 +92,28 @@ KNOWN_REAL_HOLES = {"2013-12-24T18:29", "2014-03-14T20:59", "2014-03-28T20:59",
 @needs_qa_json
 def test_big_gaps_post_2009_are_calendar_false_positives():
     """M1 QA（UTC 近似规则）报告的 2009 后大缺口（>10 小时）在正式日历下
-    流动分钟数 < 60，即全部为周末/假日边界误报——除已核对的真实数据洞。"""
+    流动分钟数 < 60，即全部为周末/假日边界误报——除已核对的真实数据洞。
+
+    本测试验证的是 M1→M2 的切换正确性，依赖 M1 旧算法产出的报告。若
+    QA 报告已被新日历算法重算（大缺口数骤降），历史对照已无从谈起，
+    跳过而非误判（Codex 审查 2026-07-25）。"""
     rows = json.loads(QA_JSON.read_text())
-    n_big = n_explained = 0
+    big = []
     for r in rows:
         if r["year"] < 2010:
             continue
         for g0, g1 in r["gaps"]:
             t0, t1 = _ms(g0), _ms(g1)
-            if t1 - t0 <= 600 * 60_000:
-                continue
-            n_big += 1
-            if g0[:16] in KNOWN_REAL_HOLES:
-                continue
-            liquid_min = MH.liquid_ms_between(t0, t1) / 60_000
-            assert liquid_min < 60, f"{g0} → {g1}: 流动分钟 {liquid_min:.0f}"
-            n_explained += 1
-    assert n_big >= 500, f"大缺口样本异常: {n_big}"
-    assert n_explained == n_big - len(KNOWN_REAL_HOLES)
+            if t1 - t0 > 600 * 60_000:
+                big.append((g0, t0, t1))
+    if len(big) < 500:
+        pytest.skip(f"QA 报告已用 M2 日历重算（大缺口仅 {len(big)} 个），"
+                    "M1 历史误报对照不再适用")
+    n_explained = 0
+    for g0, t0, t1 in big:
+        if g0[:16] in KNOWN_REAL_HOLES:
+            continue
+        liquid_min = MH.liquid_ms_between(t0, t1) / 60_000
+        assert liquid_min < 60, f"{g0}: 流动分钟 {liquid_min:.0f}"
+        n_explained += 1
+    assert n_explained == len(big) - len(KNOWN_REAL_HOLES)

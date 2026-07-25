@@ -19,18 +19,25 @@ class SymbolClock:
     """一个品种的完整时钟层。"""
 
     def __init__(self, symbol: str, sessions: SessionCalendar,
-                 events: EventCalendar, market_hours: MarketHours) -> None:
+                 events: EventCalendar, market_hours: MarketHours,
+                 unverified_event_ids: tuple[str, ...] = ()) -> None:
         self.symbol = symbol
         self.sessions = sessions
         self.events = events
         self.market_hours = market_hours
+        self.unverified_event_ids = unverified_event_ids
 
     @classmethod
     def from_yaml(cls, path: Path) -> "SymbolClock":
         cfg = yaml.safe_load(path.read_text())
         symbol = cfg["symbol"]
         sessions = SessionCalendar.from_config(cfg.get("sessions", []))
-        events = EventCalendar.from_config(cfg.get("structural_events", []))
+        # last_verified 为 null 的事件不得被策略/引擎使用（§7.1）——
+        # 在装配层过滤，未核实事件对 minutes_to_event 不可见
+        raw_events = cfg.get("structural_events", [])
+        verified = [e for e in raw_events if e.get("last_verified")]
+        unverified = tuple(e["id"] for e in raw_events if not e.get("last_verified"))
+        events = EventCalendar.from_config(verified)
 
         anchor = cfg.get("futures_anchor") or {}
         window = anchor.get("maintenance_break")
@@ -39,7 +46,8 @@ class SymbolClock:
                 f"{path}: futures_anchor.maintenance_break 缺失——"
                 "维护窗口必须来自配置声明，不得使用内置默认值")
         b0, b1, tz = parse_window_tz(window)
-        return cls(symbol, sessions, events, MarketHours(tz, b0, b1))
+        return cls(symbol, sessions, events, MarketHours(tz, b0, b1),
+                   unverified_event_ids=unverified)
 
 
 @cache
