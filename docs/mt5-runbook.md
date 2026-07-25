@@ -90,10 +90,17 @@ ShutdownTerminal=1
 输出、runner、5 次字节一致性测试都未实现，build 也未固定。以下清单
 完成前不得声称 M2.5 验收。
 
-- [ ] 参考 EA（伦敦 15:00 开多、持有 1 小时）——含结构化决策/成交序列输出到
-      `MQL5\Files\`（整数域，与 Python 侧 schema 对齐）
-- [ ] `tools/mt5_runner.py`：导出 tick → 导入 → tester → 收集/解析产物 的
-      一键编排（记录 build 号、ex5 哈希、wine 版本进 meta）
-- [ ] 环境确定性验收：同一 .ex5 + 同一数据连跑 ≥5 次，决策/成交序列逐字节一致
+- [x] 参考 EA `tools/mt5/CrucibleRef.mq5`（固定 UTC 时刻开多、持有 1 小时）——
+      结构化决策/成交序列写 `FILE_COMMON`（整数量化域 §7.3.9）。实测
+      2025-06-03：14:00 UTC（伦敦 15:00 BST）open @334601、15:00 close
+      @334620、retcode 10009，$1.90 与手算一致。**伦敦→UTC 映射由 runner
+      按 engine.clock 声明传入，DST 逻辑不进 MQL5**
+- [x] `tools/mt5_runner.py determinism`：N 次重复运行 + sha256 比对 +
+      meta（build/ex5 哈希/每次输出哈希）；FILE_COMMON 落点
+      `drive_c/users/<u>/AppData/Roaming/MetaQuotes/Terminal/Common/Files`
+- [ ] 环境确定性验收：`determinism --runs 5` 全一致（结果见 meta.json）
 - [ ] tick 导入的完整月份/多月支持与时区声明（Dukascopy=UTC；server tz 由
       配置声明，见 §7.9）
+- [ ] Python↔MT5 语义对齐留档：MT5 tester 的 IOC 市价按当前 tick 对侧报价
+      成交（本例无滑点模型）；引擎侧滑点系数进 config，M6 parity 时两侧
+      用同一 fill_model_version
