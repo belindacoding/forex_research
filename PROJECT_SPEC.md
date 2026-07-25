@@ -63,7 +63,7 @@
 - `strategy-agent` 需要引擎变更时，在 `docs/engine-change-requests/` 写变更请求，停下来等人工审批；审批通过后由 `engine-maintainer` 角色（可以是新会话）实现并走 PR。
 - pre-commit hook 会拦截越权路径的本地 commit，但 hook 可被绕过——**真正的强制在远端**：受保护分支拒绝直接 push，触及受保护路径的 PR 需要 code owner 批准。有条件时再加本地只读挂载/权限位，属于加固而非依赖。
 - **部署现状（2026-07-25 决策）**：仓库为 GitHub Free 私有库，分支保护不可用；已决定不升级/不公开，服务端强制**暂缺**，铁律 1 降级为纪律性约束（本地 pre-commit/pre-push hook + ECR 流程 + CI 事后审计）。核心防线转移到引擎侧拒绝机制（铁律 4，M3 交付）。详见 `docs/github-branch-protection.md`；最晚 M3 前重新评估。
-- 个人交易记录由人工放入 `data/personal/`（对所有 agent 角色只读），见 §7.4。
+- `data/personal/` 为预留目录（S8 起的前向/实盘成交记录），见 §7.4；当前为空。
 
 ---
 
@@ -140,7 +140,7 @@ crucible/
 ├── data/                        # ⛔ 仅 data-ingestor 经 tools/ CLI
 │   ├── raw/                     # 原始下载，永不修改
 │   ├── curated/                 # Parquet，按 symbol/year 分区，含三时间戳列
-│   ├── personal/                # 自有交易记录，人工放入，全员只读
+│   ├── personal/                # 预留：S8 起前向/实盘产生的交易记录（当前为空）
 │   └── manifest.json            # 内容哈希
 │
 ├── symbols/                     # ⛔ 仅经 PR（strategy-agent 可起草，人工批准合入）
@@ -162,7 +162,7 @@ crucible/
 │
 ├── runs/                        # ⛔ runtime 独占，append-only
 ├── ledger/trials.jsonl          # ⛔ runtime 独占，append-only，哈希链
-└── tools/                       # ⛔ 仅经 PR：数据下载、personal 导入、MT5 桥接、报告解析
+└── tools/                       # ⛔ 仅经 PR：数据下载、MT5 桥接、报告解析
 ```
 
 ---
@@ -367,7 +367,7 @@ Modify(tag: str, sl_price: float | None, tp_price: float | None)
 
 引擎在 t 时刻只暴露 `available_at ≤ t` 的记录。无法确定 `available_at` 的数据源，保守取"当日收盘后可用"，或不使用。宏观数据一律使用 point-in-time 版本，禁止用最新修订值回填历史。
 
-**自有交易记录**（`data/personal/`）：人工导出 MT5 报告（HTML/CSV），经 `tools/import_personal.py` 规范化为 parquet，schema 含：开平仓时间（UTC）、方向、手数、开平仓价、**原始 SL/TP**、佣金、swap、经纪商标识、账户标识。经纪商/账户变更日期作为该数据集的 regime break 登记。H-021 的反事实分析同时需要离场后的价格路径，**因此依赖 M1 的 curated 行情数据，不是"无外部依赖"**。
+**交易记录**（`data/personal/`）：预留目录，当前为空。**用户无既有固定策略，项目目标是从零证伪出策略，不是改善已有策略**（2026-07-25 确认）——因此执行诊断类假设推迟到 S8 前向验证/实盘产生真实成交记录之后才激活。届时由 MT5 报告导入（含开平仓时间 UTC、方向、手数、原始 SL/TP、佣金、swap），导入工具随 M7 交付。
 
 ### 7.5 Run Artifact 与复现协议
 
@@ -399,7 +399,7 @@ run_id = blake3(canonical_config ∥ data_manifest_hash ∥ git_sha ∥ env_hash
 `ledger/trials.jsonl` 每行：
 
 ```json
-{"trial_id": "...", "hypothesis_id": "H-020", "stage": "S4", "config_hash": "...",
+{"trial_id": "...", "hypothesis_id": "H-001", "stage": "S4", "config_hash": "...",
  "ts": "...", "status": "registered|running|completed|failed|abandoned",
  "prev_hash": "<前一行的 blake3>"}
 ```
@@ -440,11 +440,11 @@ applicable_breaks: [lbma_electronic]   # 必须声明哪些 regime break 适用�
 <由 run_id 支撑。被证伪时记录证据与日期，不要删除。>
 ```
 
-**`kind: execution_diagnostic`** —— 执行诊断（H-020、H-021）：数据源为 `data/personal/`，不填 `cell` 与「谁在亏钱」，改为必填「诊断的执行问题」「度量方式」「改进判据」。regime break 用个人数据自身的断点（经纪商/账户变更日）。
+**`kind: execution_diagnostic`** —— 执行诊断：数据源为 `data/personal/` 的真实成交记录，不填 `cell` 与「谁在亏钱」，改为必填「诊断的执行问题」「度量方式」「改进判据」。**当前 backlog 无此类假设**——用户无既有策略，此类假设在 S8 前向/实盘产生成交记录后才有分析对象（原 H-020/H-021 即属此类，已标记 deferred）。
 
-**`kind: risk_control`** —— 风险控制规则（H-022）：必填「约束目标」「度量方式」「过约束的代价评估」（例如频率上限错杀好交易的成本）。
+**`kind: risk_control`** —— 风险控制规则：必填「约束目标」「度量方式」「过约束的代价评估」（例如频率上限错杀好交易的成本）。同样需要真实成交记录，当前 deferred（原 H-022）。
 
-三类共用 S1–S2；`execution_diagnostic` 与 `risk_control` 的终点通常是 S2 产出的结论（转化为 EA 的执行规则或过滤器），不必走完 S3–S8。
+三类共用 S1–S2；`execution_diagnostic` 与 `risk_control` 的终点通常是 S2 产出的结论（转化为 EA 的执行规则或过滤器），不必走完 S3–S8。schema 与校验器仍在 M5 交付——它们是 S8 之后闭环回来的必备工具，只是当前没有实例。
 
 ### 7.8 FTMO 规则模拟器
 
@@ -585,13 +585,12 @@ anchored / rolling 在预注册中声明。相邻折之间 **purge = 该策略�
 
 ### M1 · 数据层（~1.5 周）
 
-**交付**：Dukascopy 断点续传下载器、EODHD adapter、FRED/ALFRED point-in-time adapter、三时间戳 schema（§7.4）、Parquet 存储 + manifest 哈希、数据质量报告（缺口、时间戳单调性、点差合理性、DST 对齐）、`tools/import_personal.py` + `data/personal/` schema
+**交付**：Dukascopy 断点续传下载器、EODHD adapter、FRED/ALFRED point-in-time adapter、三时间戳 schema（§7.4）、Parquet 存储 + manifest 哈希、数据质量报告（缺口、时间戳单调性、点差合理性、DST 对齐）
 
 **验收**：
 - XAUUSD **2004-01-01** 至今的完整 tick 数据落盘（2015-03-20 断点前 ≥ 11 年样本，H-001 的断点检验才有统计意义）
 - QA 报告显示每月缺口覆盖率，且能列出所有缺口区间
 - 同一 manifest hash 下重跑下载器，结果字节一致
-- 个人交易记录导入后，SL/TP 原值、佣金、swap 字段完整率报告
 
 ### M2 · 时钟与日历层（~3 天）
 
@@ -640,7 +639,10 @@ anchored / rolling 在预注册中声明。相邻折之间 **purge = 该策略�
 
 **交付**：三种 hypothesis schema 的模板与校验器、S1–S8 状态迁移工具、S2 条件分布分析工具包、§8 统计模块、run artifact 全链路
 
-**验收**：**端到端跑完 H-020 / H-021 / H-022**（依赖 M1 的 personal 导入；H-021 另需 curated 行情做反事实路径），产出三个 run_id 与对应结论。这是全系统第一次真实闭环。
+**验收**：**端到端跑完 H-009 / H-010 / H-001**，产出三个 run_id 与对应结论。这是全系统第一次真实闭环。选择理由：
+- H-009（COMEX 维护休市前后点差扩张/假突破）与 H-010（流动性谷底突破失败率）是**过滤器类**——先做减法，即使被证伪也直接转化为"何时不交易"的规则，几乎不会白跑
+- H-001（PM 定盘漂移 + 2015-03-20 断点检验）完整演练断点检验机制，方法论价值最高
+- 三条只依赖 M1 的 Dukascopy tick 数据与 M2 的时钟层，无其他外部依赖
 
 ### M6 · MQL5 完整 Parity（~2 周）
 
@@ -731,7 +733,7 @@ anchored / rolling 在预注册中声明。相邻折之间 **purge = 该策略�
 | FTMO 条款变更导致 ruleset 过期 | ruleset YAML 含 `verified_on`，超过 90 天 CI 警告 |
 | 数据源修订值污染回测 | §7.4 三时间戳 + point-in-time vintage，`--paranoid` 从 raw 重建 |
 | 假设 backlog 枯竭 | M5 之后立刻启动 `harvester`，保持 backlog ≥ 20 条 |
-| 前 6 个月全是负结果，动力耗尽 | 北极星指标是**证伪吞吐量**不是收益。M5 的 H-020/021/022 会给出可直接改善实盘执行的结论，先拿到这个正反馈 |
+| 前 6 个月全是负结果，动力耗尽 | 北极星指标是**证伪吞吐量**不是收益。M5 起手选过滤器类假设（H-009/H-010）——即使证伪也产出"何时不交易"的可用规则，保证早期有正反馈 |
 
 ---
 
