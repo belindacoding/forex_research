@@ -3,6 +3,7 @@
 
 from dataclasses import fields
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import polars as pl
@@ -78,13 +79,43 @@ def test_minutes_to_event_unknown_id():
         CK.events.minutes_to_event(_ms(2026, 1, 6, 12), "nonexistent")
 
 
-def test_unverified_event_not_exposed():
-    """comex_settle 的 last_verified 为 null（§7.1：核实前不得被使用）——
-    时钟层不得把它提供给策略（Codex 审查 2026-07-25）。"""
-    assert "comex_settle" not in CK.events.event_ids
-    assert "comex_settle" in CK.unverified_event_ids
+def test_unverified_event_not_exposed(tmp_path):
+    """last_verified 为 null 的事件（§7.1：核实前不得被使用）不得进入
+    事件日历（Codex 审查 2026-07-25）。机制用合成 yaml 测试，
+    不依赖 symbols/XAUUSD.yaml 当前的核实进度。"""
+    import yaml as _yaml
+    from engine.clock.loader import SymbolClock
+    cfg = {
+        "symbol": "TESTSYM",
+        "sessions": [],
+        "structural_events": [
+            {"id": "ok_event", "schedule": "15:00 Europe/London",
+             "kind": "t", "source_url": "https://x", "last_verified": "2026-07-25"},
+            {"id": "raw_event", "schedule": "13:30 America/New_York",
+             "kind": "t", "source_url": "https://x", "last_verified": None},
+        ],
+        "futures_anchor": {"exchange": "X", "root": "X",
+                           "settlement_window": "13:29:00-13:30:00 America/New_York",
+                           "maintenance_break": "17:00-18:00 America/New_York"},
+    }
+    p = tmp_path / "TESTSYM.yaml"
+    p.write_text(_yaml.safe_dump(cfg))
+    ck = SymbolClock.from_yaml(p)
+    assert ck.events.event_ids == ("ok_event",)
+    assert ck.unverified_event_ids == ("raw_event",)
     with pytest.raises(KeyError):
-        CK.events.minutes_to_event(_ms(2026, 7, 21, 10, 0), "comex_settle")
+        ck.events.minutes_to_event(_ms(2026, 7, 21, 10, 0), "raw_event")
+
+
+def test_live_calendar_exposes_only_verified_events():
+    """活数据不变式：XAUUSD 日历中暴露的每个事件在 yaml 里必须有
+    非空 last_verified（与核实进度无关，永远成立）。"""
+    import yaml as _yaml
+    cfg = _yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "symbols/XAUUSD.yaml").read_text())
+    verified = {e["id"] for e in cfg["structural_events"] if e.get("last_verified")}
+    assert set(CK.events.event_ids) == verified
+    assert not (set(CK.events.event_ids) & set(CK.unverified_event_ids))
 
 
 def test_ny_timezone_event_math():

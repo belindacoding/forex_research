@@ -29,7 +29,9 @@ def test_xauusd_unverified_report():
         "swap.short",
         "swap.triple_day",
     }
-    assert spec.unverified_events() == ["comex_settle"]
+    # comex_settle 已于 2026-07-25 对照 CME SER-9637 核实（commit 1d269df），
+    # 不再在未核实清单中；六个合约规格字段仍待 FTMO MT5 specification
+    assert spec.unverified_events() == []
 
 
 def test_regime_breaks_match_market_structure_doc():
