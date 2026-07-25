@@ -1,5 +1,13 @@
 {
  "files": {
+  "curated/macro/eodhd/DXY.INDX.parquet": {
+   "blake3": "d7db3e2e7f19f6d08839dbd66df2dd4c3e23cac5b9a9bd6c787c6a88f6e0ce9a",
+   "size": 56873
+  },
+  "curated/macro/fred/DFII10.parquet": {
+   "blake3": "cf71cde59739efcb171566620f26d8835d71358b9cc83ee6e730579b98256d8c",
+   "size": 51354
+  },
   "curated/ticks/XAUUSD/2010/03.parquet": {
    "blake3": "3357338d2b27d5a39a4a605f9da9b7352584b9bb81d9e48b3c4718a7c89a82c1",
    "size": 633721
@@ -9,6 +17,6 @@
    "size": 3254013
   }
  },
- "manifest_hash": "939fed606249cfaad9726fbfed6589b7bbdb9915f007ea5665c63ef5228b1c32",
+ "manifest_hash": "84cd1e33a03e58a3df5559ab2411116b05e5c04e858c50c473d046aba7681f9f",
  "version": 1
 }
