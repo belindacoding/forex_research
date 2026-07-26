@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import date
 from pathlib import Path
 
 from blake3 import blake3
@@ -26,9 +27,11 @@ from engine.pipeline.evidence import (EvidenceError, load_verified_evidence,
 from engine.pipeline.hypothesis import (preregistration_hash,
                                         preregistered_criteria,
                                         validate_hypothesis)
+from engine.pipeline.s2_segments import (S2SegmentPlanError,
+                                         preregistered_s2_segment_plan)
 from engine.pipeline.state import VERDICT_STAGE_BY_CURRENT
 
-VERDICT_VERSION = "verdict-1.0.0"
+VERDICT_VERSION = "verdict-1.1.0"
 
 
 class VerdictError(Exception):
@@ -182,21 +185,12 @@ def record_adversary_report(
         })
 
 
-def _s2_observation(run_dir: Path,
-                    criteria: dict) -> tuple[str, dict, list[dict]]:
-    """从标准观测行重算样本数、效应与置换 p 值。
-
-    ``metrics.json`` 可保留描述性汇总，但不参与晋级判定，防 screen 代码
-    直接上报伪造的样本数/p 值。
-    """
+def _s2_group_observation(
+        screen, criteria: dict) -> tuple[str, dict, list[dict]]:
+    """从一组标准观测行重算样本数、效应与置换 p 值。"""
     import polars as pl
     from engine.stats.s2 import S2Error, permutation_pvalue
-    try:
-        screen = pl.read_parquet(
-            Path(run_dir) / "screen.parquet", columns=["cohort", "value"])
-    except Exception as e:
-        raise VerdictError(
-            "S2 screen.parquet 必须含标准观测列 cohort/value") from e
+
     if screen["cohort"].null_count() or screen["value"].null_count():
         raise VerdictError("S2 cohort/value 不得含 null")
     cohorts = screen["cohort"].to_list()
@@ -248,7 +242,8 @@ def _s2_observation(run_dir: Path,
         "permutation": permutation,
     })
     diff = permutation["observed"]
-    direction_ok = (diff > 0 if criteria["direction"] == "positive" else diff < 0)
+    direction_ok = (
+        diff > 0 if criteria["direction"] == "positive" else diff < 0)
     checks.extend([
         {"name": "effect_direction", "observed": diff,
          "operator": criteria["direction"], "threshold": 0.0,
@@ -259,6 +254,192 @@ def _s2_observation(run_dir: Path,
     ])
     return ("pass" if all(c["passed"] for c in checks) else "reject",
             observed, checks)
+
+
+def _market_date(value, *, row_number: int) -> date:
+    if not isinstance(value, str):
+        raise VerdictError(
+            f"S2 market_date 第 {row_number} 行必须是 ISO 日期字符串")
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as e:
+        raise VerdictError(
+            f"S2 market_date 第 {row_number} 行不是合法 ISO 日期: "
+            f"{value!r}") from e
+    if parsed.isoformat() != value:
+        raise VerdictError(
+            f"S2 market_date 第 {row_number} 行不是规范 ISO 日期: "
+            f"{value!r}")
+    return parsed
+
+
+def _expected_segment(market_date: date, plan: dict) -> str:
+    start = date.fromisoformat(plan["break_start"])
+    labels = plan["labels"]
+    if plan["protocol"] == "point_break":
+        return labels["before"] if market_date < start else labels["after"]
+    end = date.fromisoformat(plan["break_end"])
+    if market_date < start:
+        return labels["before"]
+    if market_date <= end:
+        return labels["during"]
+    return labels["after"]
+
+
+def _segment_summary(screen, segment: str) -> dict:
+    import polars as pl
+
+    subset = screen.filter(pl.col("_segment") == segment)
+    treatment = [
+        _finite_number(v, f"S2 {segment} treatment value")
+        for v in subset.filter(
+            pl.col("cohort") == "treatment")["value"].to_list()]
+    control = [
+        _finite_number(v, f"S2 {segment} control value")
+        for v in subset.filter(
+            pl.col("cohort") == "control")["value"].to_list()]
+    n_t, n_c = len(treatment), len(control)
+    return {
+        "n_treatment": n_t,
+        "n_control": n_c,
+        "treatment_mean": sum(treatment) / n_t if n_t else None,
+        "control_mean": sum(control) / n_c if n_c else None,
+        "observed_diff": (
+            sum(treatment) / n_t - sum(control) / n_c
+            if n_t and n_c else None),
+    }
+
+
+def _segmented_s2_observation(
+        screen, criteria: dict, plan: dict
+) -> tuple[str, dict, list[dict]]:
+    """Apply the S1-bound conjunctive segment gates before the main test."""
+    import polars as pl
+
+    if screen["cohort"].null_count() or screen["value"].null_count():
+        raise VerdictError("S2 cohort/value 不得含 null")
+    cohorts = screen["cohort"].to_list()
+    if any(not isinstance(value, str) for value in cohorts):
+        raise VerdictError("S2 cohort 必须是字符串 treatment|control")
+    unknown_cohorts = set(cohorts) - {"treatment", "control"}
+    if unknown_cohorts:
+        raise VerdictError(
+            f"S2 cohort 含未知分组: {sorted(unknown_cohorts)}")
+    for value in screen["value"].to_list():
+        _finite_number(value, "S2 value")
+    if screen["segment"].null_count() or screen["market_date"].null_count():
+        raise VerdictError("segmented S2 segment/market_date 不得含 null")
+    declared = screen["segment"].to_list()
+    dates = screen["market_date"].to_list()
+    if any(not isinstance(value, str) for value in declared):
+        raise VerdictError("segmented S2 segment 必须是字符串")
+    computed = [
+        _expected_segment(_market_date(value, row_number=i), plan)
+        for i, value in enumerate(dates, start=1)
+    ]
+    mismatches = [
+        {"row": i, "market_date": market_date, "declared": actual,
+         "expected": expected}
+        for i, (market_date, actual, expected) in enumerate(
+            zip(dates, declared, computed), start=1)
+        if actual != expected
+    ]
+    if mismatches:
+        raise VerdictError(
+            "S2 segment 与 S1 冻结断点边界不一致: "
+            f"{mismatches[:5]}")
+    screen = screen.with_columns(
+        pl.Series("_segment", computed, dtype=pl.String))
+
+    all_segments = (
+        plan["primary_segments"] + plan["descriptive_segments"])
+    summaries = {
+        segment: _segment_summary(screen, segment)
+        for segment in all_segments
+    }
+    for segment in plan["required_artifact_segments"]:
+        summary = summaries[segment]
+        if (summary["n_treatment"] == 0
+                or summary["n_control"] == 0):
+            raise VerdictError(
+                f"S2 强制断点段 {segment!r} 必须在同一 screen.parquet "
+                "中同时含 treatment/control 逐观测行")
+
+    minimum = criteria["min_samples_per_group"]
+    segment_checks: list[dict] = []
+    insufficient = False
+    for segment in plan["required_sample_segments"]:
+        summary = summaries[segment]
+        for cohort, key in (
+                ("treatment", "n_treatment"),
+                ("control", "n_control")):
+            passed = summary[key] >= minimum
+            insufficient = insufficient or not passed
+            segment_checks.append({
+                "name": f"segment:{segment}:n_{cohort}",
+                "observed": summary[key],
+                "operator": ">=",
+                "threshold": minimum,
+                "passed": passed,
+            })
+
+    wrong_direction = False
+    for segment in plan["required_direction_segments"]:
+        diff = summaries[segment]["observed_diff"]
+        passed = (
+            diff is not None
+            and (diff > 0 if criteria["direction"] == "positive"
+                 else diff < 0))
+        wrong_direction = wrong_direction or not passed
+        segment_checks.append({
+            "name": f"segment:{segment}:effect_direction",
+            "observed": diff,
+            "operator": criteria["direction"],
+            "threshold": 0.0,
+            "passed": passed,
+        })
+
+    primary = screen.filter(
+        pl.col("_segment").is_in(plan["primary_segments"]))
+    main_outcome, main_observed, main_checks = _s2_group_observation(
+        primary.select(["cohort", "value"]), criteria)
+    checks = segment_checks + [
+        {**check, "name": f"primary:{check['name']}"}
+        for check in main_checks
+    ]
+    observed = {
+        **main_observed,
+        "segment_plan_binding_hash": plan["binding_hash"],
+        "segments": summaries,
+    }
+    if insufficient:
+        return "inconclusive", observed, checks
+    if wrong_direction:
+        return "reject", observed, checks
+    return main_outcome, observed, checks
+
+
+def _s2_observation(
+        run_dir: Path, criteria: dict, segment_plan: dict | None = None
+) -> tuple[str, dict, list[dict]]:
+    """从标准观测行重算样本数、效应、分段闸门与置换 p 值。
+
+    ``metrics.json`` 可保留描述性汇总，但不参与晋级判定，防 screen 代码
+    直接上报伪造的样本数/p 值。
+    """
+    import polars as pl
+    columns = ["cohort", "value"]
+    if segment_plan is not None:
+        columns.extend(["segment", "market_date"])
+    try:
+        screen = pl.read_parquet(
+            Path(run_dir) / "screen.parquet", columns=columns)
+    except Exception as e:
+        raise VerdictError(
+            f"S2 screen.parquet 必须含标准观测列 {columns}") from e
+    if segment_plan is None:
+        return _s2_group_observation(screen, criteria)
+    return _segmented_s2_observation(screen, criteria, segment_plan)
 
 
 def _s3_observation(ev: dict, criteria: dict) -> tuple[str, dict, list[dict]]:
@@ -349,6 +530,15 @@ def evaluate_stage(
         raise VerdictError("hypothesis 预注册内容与 S1 冻结哈希不一致")
     criteria_all = preregistered_criteria(hyp)
     criteria = criteria_all[stage.lower()]
+    segment_plan = None
+    if stage == "S2":
+        try:
+            segment_plan = preregistered_s2_segment_plan(
+                hyp, repo_root=repo_root, prereg_hash=frozen)
+        except S2SegmentPlanError as e:
+            raise VerdictError(str(e)) from e
+        if segment_plan is not None:
+            criteria = {**criteria, "segmentation": segment_plan}
     source_hash = None
     source_trial_id = trial_id
     requires_completed = stage in ("S2", "S3", "S4", "S5")
@@ -362,7 +552,12 @@ def evaluate_stage(
             stage=stage, trial_id=trial_id, run_id=source_run_id)
         source_hash = run_artifact_hash(run_dir)
         if stage == "S2":
-            outcome, observed, checks = _s2_observation(run_dir, criteria)
+            base_criteria = {
+                key: value for key, value in criteria.items()
+                if key != "segmentation"
+            }
+            outcome, observed, checks = _s2_observation(
+                run_dir, base_criteria, segment_plan)
         elif stage == "S3":
             ev = load_verified_evidence(
                 runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,
