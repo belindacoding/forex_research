@@ -14,6 +14,8 @@ check:
 test:
 	uv run pytest -q
 
+# --paranoid 机制自检（engine/backtest/paranoid.py：截断→重建→重跑→比对）。
+# 按策略逐一跑 paranoid 的工具入口随 M5 假设流水线交付；在那之前，
+# 策略侧调用 paranoid_check(run_fn, ticks, default_probes(ticks)) 自查。
 paranoid:
-	@echo "✗ --paranoid 未来函数检测在 M3 交付，当前不可用（防止误以为已检查）" >&2
-	@exit 1
+	uv run pytest tests/test_paranoid.py -q
