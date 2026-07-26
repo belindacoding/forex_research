@@ -25,7 +25,7 @@ jobs:
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
           CHANGED=$(git diff --name-only "$BASE"...HEAD)
-          PROTECTED='^(engine/|data/|symbols/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
+          PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
           HITS=$(echo "$CHANGED" | grep -E "$PROTECTED" || true)
           if [ -n "$HITS" ]; then
             {
@@ -47,11 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: FTMO ruleset verified_on 时效检查（>90 天告警）
-        run: |
-          # M4 交付 rulesets/ 目录后此检查生效；当前为占位，找不到文件时跳过
-          if compgen -G "rulesets/*.yaml" > /dev/null 2>&1; then
-            uv run python tools/check_ruleset_freshness.py rulesets/ || echo "::warning::存在超过 90 天未核实的 FTMO ruleset"
-          else
-            echo "rulesets/ 尚未创建（M4 交付），跳过"
-          fi
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - name: FTMO ruleset verified_on 时效检查（>90 天 annotation 告警）
+        # schema 错误 / verified_on 在未来 → job 失败；仅超期 → ::warning
+        # annotation（不失败，与 §7.8「CI 警告」口径一致）。不加 || 兜底：
+        # 脚本缺失或崩溃必须让 job 红，不得吞成成功（M4 二审 2026-07-26）
+        run: uv run python tools/check_rulesets.py rulesets/ --github

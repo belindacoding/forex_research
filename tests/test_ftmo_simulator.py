@@ -4,6 +4,11 @@
 tz-aware datetime → engine.clock 换算，不手写 UTC 偏移。
 标准 ruleset：初始 $100k，日内 5%（$5k）、总 10%（$10k）、
 phase1 目标 10%（$10k）、min_trading_days 4。
+
+M4 二审（2026-07-26）契约：路径除 (ts, balance, equity) 外必须携带
+open_position_count（判 Passed），min_trading_days > 0 时还必须携带
+open_fill_count（判交易日）；balance 变化与 equity == balance 两个
+代理口径均被否决，见本文件回归段。
 """
 
 from __future__ import annotations
@@ -14,13 +19,15 @@ from zoneinfo import ZoneInfo
 
 import polars as pl
 import pytest
+import yaml
 
 from engine.clock.timebase import dt_to_utc_ms
 from engine.ftmo import (AccountPathError, Breached, ChallengeSimulator,
                          Incomplete, Passed, RULE_MAX_DAILY_LOSS,
-                         RULE_MAX_TOTAL_LOSS, load_ruleset)
+                         RULE_MAX_TOTAL_LOSS, Ruleset, load_ruleset)
 
 REPO = Path(__file__).resolve().parents[1]
+CANONICAL = REPO / "rulesets" / "ftmo_challenge_2026_two_step_standard.yaml"
 PRG = ZoneInfo("Europe/Prague")
 USD = 1_000_000
 
@@ -29,8 +36,7 @@ INITIAL = 100_000 * USD
 
 @pytest.fixture(scope="module")
 def sim() -> ChallengeSimulator:
-    return ChallengeSimulator(
-        load_ruleset(REPO / "rulesets" / "ftmo_challenge_2026_two_step_standard.yaml"))
+    return ChallengeSimulator(load_ruleset(CANONICAL))
 
 
 def prg(y, m, d, hh=0, mm=0) -> int:
@@ -41,14 +47,25 @@ def utc(y, m, d, hh=0, mm=0) -> int:
     return dt_to_utc_ms(datetime(y, m, d, hh, mm, tzinfo=UTC))
 
 
-def path(rows: list[tuple[int, int, int]]) -> pl.DataFrame:
-    """rows: (ts_utc_ms, balance_usd, equity_usd)——USD 整数，内部转 micro。"""
+def path(rows: list[tuple]) -> pl.DataFrame:
+    """行 = (ts, balance_usd, equity_usd) 或
+    (ts, balance_usd, equity_usd, open_fill_count, open_position_count)。
+    三元组便捷式：fills=0，pos 按 equity==balance 推 0/1（仅测试构造用，
+    引擎口径必须显式给出——这正是二审否决的代理，测试里只用于无关行）。"""
+    ts, bal, eq, fills, pos = [], [], [], [], []
+    for r in rows:
+        assert len(r) in (3, 5), f"行必须是 3 元或 5 元组: {r}"
+        ts.append(r[0])
+        bal.append(r[1] * USD)
+        eq.append(r[2] * USD)
+        fills.append(r[3] if len(r) == 5 else 0)
+        pos.append(r[4] if len(r) == 5 else (0 if r[2] == r[1] else 1))
     return pl.DataFrame(
-        {"ts_utc_ms": [r[0] for r in rows],
-         "balance_micro_usd": [r[1] * USD for r in rows],
-         "equity_micro_usd": [r[2] * USD for r in rows]},
+        {"ts_utc_ms": ts, "balance_micro_usd": bal, "equity_micro_usd": eq,
+         "open_fill_count": fills, "open_position_count": pos},
         schema={"ts_utc_ms": pl.Int64, "balance_micro_usd": pl.Int64,
-                "equity_micro_usd": pl.Int64})
+                "equity_micro_usd": pl.Int64, "open_fill_count": pl.Int64,
+                "open_position_count": pl.Int64})
 
 
 # ---------- 核心验收用例：盘中浮亏越线、收盘前回正 ----------
@@ -59,10 +76,10 @@ def test_intraday_floating_breach_recovered_before_close(sim):
     breach_ts = prg(2026, 7, 13, 14, 30)
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 12, 0), 100_000, 96_000),   # 浮亏 4k，未越线
-        (breach_ts,               100_000, 94_999),   # < 95k：越线
-        (prg(2026, 7, 13, 16, 0), 100_000, 99_000),
-        (prg(2026, 7, 13, 22, 0), 100_000, 100_000),  # 收盘回正，balance 全程未动
+        (prg(2026, 7, 13, 12, 0), 100_000, 96_000, 1, 1),   # 开仓浮亏 4k
+        (breach_ts,               100_000, 94_999, 0, 1),   # < 95k：越线
+        (prg(2026, 7, 13, 16, 0), 100_000, 99_000, 0, 1),
+        (prg(2026, 7, 13, 22, 0), 100_000, 100_000, 0, 0),  # 收盘回正
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=breach_ts)
@@ -72,8 +89,8 @@ def test_equity_exactly_at_threshold_is_not_breach(sim):
     """『不得低于』是严格 <：恰好等于阈值（$95k 整）不违规。"""
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 14, 0), 100_000, 95_000),   # == 阈值
-        (prg(2026, 7, 13, 22, 0), 100_000, 100_000),
+        (prg(2026, 7, 13, 14, 0), 100_000, 95_000, 1, 1),   # == 阈值
+        (prg(2026, 7, 13, 22, 0), 100_000, 100_000, 0, 0),
     ]))
     assert isinstance(res, Incomplete)
 
@@ -88,9 +105,9 @@ def test_overnight_floating_loss_counts_against_new_day(sim):
     midnight = prg(2026, 7, 14, 0, 0)
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 15, 0), 101_000, 101_000),  # 平仓 +1k
-        (prg(2026, 7, 13, 23, 59), 101_000, 95_500),  # 浮亏 5.5k，day1 未违规
-        (midnight,                 101_000, 95_500),  # day2 阈值 96k → 违规
+        (prg(2026, 7, 13, 15, 0), 101_000, 101_000, 1, 0),  # 平仓 +1k
+        (prg(2026, 7, 13, 23, 59), 101_000, 95_500, 1, 1),  # 再开仓浮亏 5.5k
+        (midnight,                 101_000, 95_500, 0, 1),  # day2 阈值 96k → 违规
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=midnight)
@@ -99,13 +116,13 @@ def test_overnight_floating_loss_counts_against_new_day(sim):
 def test_midnight_swap_shifts_anchor(sim):
     """午夜行计提 swap −200 使 balance 变为 99.8k，day2 阈值随之降为
     94.8k：equity 94.9k 不违规（若锚仍是 100k → 阈值 95k 就会误判），
-    94.79k 才违规。swap/佣金改变计数的验收用例。"""
+    94.79k 才违规。swap/佣金计提改变计数的验收用例。"""
     res = sim.run(path([
         (prg(2026, 1, 12, 10, 0), 100_000, 100_000),
-        (prg(2026, 1, 12, 22, 0), 100_000, 96_000),
-        (prg(2026, 1, 13, 0, 0), 99_800, 95_800),    # swap −200 计入锚
-        (prg(2026, 1, 13, 3, 0), 99_800, 94_900),    # ≥ 94.8k：不违规
-        (prg(2026, 1, 13, 4, 0), 99_800, 94_799),    # < 94.8k：违规
+        (prg(2026, 1, 12, 22, 0), 100_000, 96_000, 1, 1),
+        (prg(2026, 1, 13, 0, 0), 99_800, 95_800, 0, 1),    # swap −200 计入锚
+        (prg(2026, 1, 13, 3, 0), 99_800, 94_900, 0, 1),    # ≥ 94.8k：不违规
+        (prg(2026, 1, 13, 4, 0), 99_800, 94_799, 0, 1),    # < 94.8k：违规
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=prg(2026, 1, 13, 4, 0))
@@ -118,11 +135,11 @@ def _reset_shift_case(sim, pre_ts, boundary_ts, post_ts):
     下也安全、再往下才违规——三行依次卡出 reset 精确时点。"""
     res = sim.run(path([
         (pre_ts - 3_600_000 * 8, 100_000, 100_000),
-        (pre_ts - 3_600_000 * 4, 99_000, 99_000),     # 平仓 −1k
-        (pre_ts,     99_000, 95_200),   # 旧日阈值 95k → 不违规
-        (boundary_ts, 99_000, 94_500),  # 新一天（锚 99k → 阈值 94k）→ 不违规；
-                                        # 若 reset 未发生（阈值仍 95k）则误判违规
-        (post_ts,    99_000, 93_900),   # < 94k → 违规
+        (pre_ts - 3_600_000 * 4, 99_000, 99_000, 1, 0),   # 平仓 −1k
+        (pre_ts,     99_000, 95_200, 1, 1),  # 旧日阈值 95k → 不违规
+        (boundary_ts, 99_000, 94_500, 0, 1), # 新一天（锚 99k → 阈值 94k）→ 不违规；
+                                             # 若 reset 未发生（阈值仍 95k）则误判违规
+        (post_ts,    99_000, 93_900, 0, 1),  # < 94k → 违规
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=post_ts)
@@ -149,15 +166,15 @@ def test_reset_across_spring_dst_transition(sim):
     assert prg(2026, 3, 30, 0, 0) == utc(2026, 3, 29, 22, 0)
     res = sim.run(path([
         (utc(2026, 3, 28, 12, 0), 100_000, 100_000),
-        (utc(2026, 3, 28, 20, 0), 99_000, 99_000),
-        (utc(2026, 3, 28, 22, 59), 99_000, 95_200),  # 3-28 日（阈值 95k）
-        (utc(2026, 3, 28, 23, 0), 99_000, 94_500),   # 3-29 日开始（锚 99k → 94k）
-        (utc(2026, 3, 29, 12, 0), 98_500, 98_500),   # 平仓 −500
-        (utc(2026, 3, 29, 21, 59), 98_500, 94_100),  # 仍是 3-29 日：94.1 ≥ 94k
-        (utc(2026, 3, 29, 22, 0), 98_500, 93_800),   # 3-30 日开始（锚 98.5k →
-                                                     # 93.5k）：不违规；若边界仍按
-                                                     # CET（23:00 UTC）则误判违规
-        (utc(2026, 3, 29, 22, 30), 98_500, 93_400),  # < 93.5k → 违规
+        (utc(2026, 3, 28, 20, 0), 99_000, 99_000, 1, 0),
+        (utc(2026, 3, 28, 22, 59), 99_000, 95_200, 1, 1),   # 3-28 日（阈值 95k）
+        (utc(2026, 3, 28, 23, 0), 99_000, 94_500, 0, 1),    # 3-29 日开始（锚 99k → 94k）
+        (utc(2026, 3, 29, 12, 0), 98_500, 98_500, 0, 0),    # 平仓 −500
+        (utc(2026, 3, 29, 21, 0), 98_500, 94_100, 1, 1),    # 仍是 3-29 日：94.1 ≥ 94k
+        (utc(2026, 3, 29, 22, 0), 98_500, 93_800, 0, 1),    # 3-30 日开始（锚 98.5k →
+                                                            # 93.5k）：不违规；若边界仍按
+                                                            # CET（23:00 UTC）则误判违规
+        (utc(2026, 3, 29, 22, 30), 98_500, 93_400, 0, 1),   # < 93.5k → 违规
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=utc(2026, 3, 29, 22, 30))
@@ -171,15 +188,15 @@ def test_reset_across_autumn_dst_transition(sim):
     assert prg(2026, 10, 26, 0, 0) == utc(2026, 10, 25, 23, 0)
     res = sim.run(path([
         (utc(2026, 10, 24, 12, 0), 100_000, 100_000),
-        (utc(2026, 10, 24, 20, 0), 99_000, 99_000),
-        (utc(2026, 10, 24, 21, 59), 99_000, 95_200),  # 10-24 日（阈值 95k）
-        (utc(2026, 10, 24, 22, 0), 99_000, 94_500),   # 10-25 日开始（CEST 边界）
-        (utc(2026, 10, 25, 12, 0), 98_500, 98_500),
-        (utc(2026, 10, 25, 22, 30), 98_500, 93_800),  # 25h 日的第 24.5 小时：仍属
-                                                      # 10-25（锚 99k → 阈值 94k）
-                                                      # → 违规；若边界错按 22:00 UTC
-                                                      # 重置（锚 98.5k → 93.5k）
-                                                      # 则会漏判
+        (utc(2026, 10, 24, 20, 0), 99_000, 99_000, 1, 0),
+        (utc(2026, 10, 24, 21, 59), 99_000, 95_200, 1, 1),  # 10-24 日（阈值 95k）
+        (utc(2026, 10, 24, 22, 0), 99_000, 94_500, 0, 1),   # 10-25 日开始（CEST 边界）
+        (utc(2026, 10, 25, 12, 0), 98_500, 98_500, 0, 0),
+        (utc(2026, 10, 25, 22, 30), 98_500, 93_800, 1, 1),  # 25h 日的第 24.5 小时：仍属
+                                                            # 10-25（锚 99k → 阈值 94k）
+                                                            # → 违规；若边界错按 22:00 UTC
+                                                            # 重置（锚 98.5k → 93.5k）
+                                                            # 则会漏判
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=utc(2026, 10, 25, 22, 30))
@@ -192,8 +209,8 @@ def test_counter_is_equity_not_balance(sim):
     counter=equity ⇒ 不违规。"""
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 14, 0), 94_900, 96_000),   # balance < 95k，equity ≥
-        (prg(2026, 7, 13, 20, 0), 94_900, 96_500),
+        (prg(2026, 7, 13, 14, 0), 94_900, 96_000, 1, 1),   # balance < 95k，equity ≥
+        (prg(2026, 7, 13, 20, 0), 94_900, 96_500, 0, 1),
     ]))
     assert isinstance(res, Incomplete)
 
@@ -205,9 +222,9 @@ def test_daily_amount_from_initial_not_current_balance(sim):
     breach_ts = prg(2026, 7, 14, 14, 0)
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 20, 0), 110_000, 110_000),  # day1 平仓 +10k
-        (prg(2026, 7, 14, 10, 0), 110_000, 110_000),  # day2 锚 = 110k
-        (breach_ts,               110_000, 104_900),  # < 105k → 违规
+        (prg(2026, 7, 13, 20, 0), 110_000, 110_000, 1, 0),  # day1 平仓 +10k
+        (prg(2026, 7, 14, 10, 0), 110_000, 110_000, 1, 1),  # day2 锚 = 110k
+        (breach_ts,               110_000, 104_900, 0, 1),  # < 105k → 违规
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=breach_ts)
@@ -220,14 +237,14 @@ def test_total_loss_static_breach_and_boundary(sim):
     恰好 90k 不违规，89_999 违规。"""
     rows = [
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 20, 0), 97_000, 97_000),   # day1 −3k
-        (prg(2026, 7, 14, 20, 0), 94_000, 94_000),   # day2 −3k（阈值 92k）
-        (prg(2026, 7, 15, 10, 0), 94_000, 90_000),   # day3 日内线 89k < 总线 90k；
-                                                     # equity == 90k：不违规
+        (prg(2026, 7, 13, 20, 0), 97_000, 97_000, 1, 0),   # day1 −3k
+        (prg(2026, 7, 14, 20, 0), 94_000, 94_000, 1, 0),   # day2 −3k（阈值 92k）
+        (prg(2026, 7, 15, 10, 0), 94_000, 90_000, 1, 1),   # day3 日内线 89k < 总线 90k；
+                                                           # equity == 90k：不违规
     ]
     assert isinstance(sim.run(path(rows)), Incomplete)
     breach_ts = prg(2026, 7, 15, 12, 0)
-    res = sim.run(path(rows + [(breach_ts, 94_000, 89_999)]))
+    res = sim.run(path(rows + [(breach_ts, 94_000, 89_999, 0, 1)]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_TOTAL_LOSS,
                            ts_utc_ms=breach_ts)
 
@@ -237,11 +254,11 @@ def test_total_loss_is_static_not_trailing(sim):
     违规，static（任一时刻 equity ≥ 90k）不违规。逐日小步回撤避开日内线。"""
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 20, 0), 120_000, 120_000),  # +20k
-        (prg(2026, 7, 14, 20, 0), 116_000, 116_000),  # 锚 120k，阈值 115k
-        (prg(2026, 7, 15, 20, 0), 112_000, 112_000),  # 锚 116k，阈值 111k
-        (prg(2026, 7, 16, 20, 0), 108_000, 108_000),  # 锚 112k，阈值 107k
-        (prg(2026, 7, 17, 20, 0), 106_000, 106_000),  # 锚 108k，阈值 103k
+        (prg(2026, 7, 13, 20, 0), 120_000, 120_000, 1, 0),  # +20k
+        (prg(2026, 7, 14, 20, 0), 116_000, 116_000, 1, 0),  # 锚 120k，阈值 115k
+        (prg(2026, 7, 15, 20, 0), 112_000, 112_000, 1, 0),  # 锚 116k，阈值 111k
+        (prg(2026, 7, 16, 20, 0), 108_000, 108_000, 1, 0),  # 锚 112k，阈值 107k
+        (prg(2026, 7, 17, 20, 0), 106_000, 106_000, 1, 0),  # 锚 108k，阈值 103k
     ]))
     assert isinstance(res, Incomplete)   # 未违规（且 balance ≥ 110k 已不成立）
 
@@ -252,7 +269,7 @@ def test_same_row_crossing_both_reports_higher_threshold_rule(sim):
     breach_ts = prg(2026, 7, 13, 12, 0)
     res = sim.run(path([
         (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
-        (breach_ts, 100_000, 89_000),
+        (breach_ts, 100_000, 89_000, 1, 1),
     ]))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=breach_ts)
@@ -261,11 +278,12 @@ def test_same_row_crossing_both_reports_higher_threshold_rule(sim):
 # ---------- profit_target / min_trading_days / Incomplete 语义 ----------
 
 def _win_path(daily_gain=3_000, days=4, y=2026, m=7, d0=13):
+    """每天一笔开+平的盈利交易：12:00 行携带 open fill、收平仓。"""
     rows = [(prg(y, m, d0, 9, 0), 100_000, 100_000)]
     bal = 100_000
     for k in range(days):
         bal += daily_gain
-        rows.append((prg(y, m, d0 + k, 12, 0), bal, bal))
+        rows.append((prg(y, m, d0 + k, 12, 0), bal, bal, 1, 0))
     return rows
 
 
@@ -279,8 +297,8 @@ def test_passed_at_first_qualifying_row(sim):
 def test_target_without_min_days_is_incomplete(sim):
     res = sim.run(path([
         (prg(2026, 7, 13, 9, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 12, 0), 111_000, 111_000),  # 1 个交易日就达标
-        (prg(2026, 7, 14, 12, 0), 111_000, 111_000),  # 次日无交易
+        (prg(2026, 7, 13, 12, 0), 111_000, 111_000, 1, 0),  # 1 个交易日就达标
+        (prg(2026, 7, 14, 12, 0), 111_000, 111_000, 0, 0),  # 次日无交易
     ]))
     assert res == Incomplete(phase="phase1",
                              reasons=("min_trading_days_not_met",))
@@ -294,57 +312,25 @@ def test_min_days_without_target_is_incomplete(sim):
 
 def test_target_reached_but_open_position_at_end(sim):
     rows = _win_path()[:-1]
-    rows.append((prg(2026, 7, 16, 12, 0), 112_000, 111_500))   # 达标但有持仓
+    rows.append((prg(2026, 7, 16, 12, 0), 112_000, 111_500, 1, 1))  # 达标但有持仓
     res = sim.run(path(rows))
     assert res == Incomplete(phase="phase1", reasons=("open_position_at_end",))
 
 
 def test_pass_then_later_drawdown_still_passed(sim):
     rows = _win_path()
-    rows.append((prg(2026, 7, 17, 12, 0), 112_000, 80_000))   # 通过后的暴跌不算
+    rows.append((prg(2026, 7, 17, 12, 0), 112_000, 80_000, 1, 1))  # 通过后的暴跌不算
     res = sim.run(path(rows))
     assert isinstance(res, Passed) and res.ts_utc_ms == prg(2026, 7, 16, 12, 0)
 
 
 def test_breach_before_target_wins(sim):
     rows = [(prg(2026, 7, 13, 9, 0), 100_000, 100_000),
-            (prg(2026, 7, 13, 11, 0), 100_000, 94_000)]   # day1 即违规
+            (prg(2026, 7, 13, 11, 0), 100_000, 94_000, 1, 1)]   # day1 即违规
     rows += _win_path()[1:]
     res = sim.run(path(sorted(rows)))
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=prg(2026, 7, 13, 11, 0))
-
-
-def test_equity_only_day_is_not_a_trading_day(sim):
-    """第 2 天只有 equity 波动、balance 未变 → 不计交易日：
-    4 个日历日只有 3 个交易日，达标仍 Incomplete。"""
-    res = sim.run(path([
-        (prg(2026, 7, 13, 9, 0), 100_000, 100_000),
-        (prg(2026, 7, 13, 12, 0), 104_000, 104_000),
-        (prg(2026, 7, 14, 12, 0), 104_000, 103_000),   # 仅浮动，非交易日
-        (prg(2026, 7, 15, 12, 0), 108_000, 108_000),
-        (prg(2026, 7, 16, 12, 0), 112_000, 112_000),
-    ]))
-    assert res == Incomplete(phase="phase1",
-                             reasons=("min_trading_days_not_met",))
-
-
-def test_commission_only_change_counts_trading_day(sim):
-    """佣金开仓即入账（fm-1.4.0）：每天 −$5 的 balance 变化即计交易日，
-    4 天后唯一缺口是利润目标。"""
-    rows = [(prg(2026, 7, 13, 9, 0), 100_000 * USD, 100_000 * USD)]
-    bal = 100_000 * USD
-    for k in range(4):
-        bal -= 5 * USD
-        rows.append((prg(2026, 7, 13 + k, 12, 0), bal, bal))
-    df = pl.DataFrame(
-        {"ts_utc_ms": [r[0] for r in rows],
-         "balance_micro_usd": [r[1] for r in rows],
-         "equity_micro_usd": [r[2] for r in rows]},
-        schema={"ts_utc_ms": pl.Int64, "balance_micro_usd": pl.Int64,
-                "equity_micro_usd": pl.Int64})
-    assert sim.run(df) == Incomplete(phase="phase1",
-                                     reasons=("profit_target_not_reached",))
 
 
 def test_phase_selection(sim):
@@ -357,7 +343,93 @@ def test_phase_selection(sim):
         sim.run(path(rows), phase="funded")
 
 
-# ---------- 输入 fail-closed ----------
+# ---------- M4 二审回归：交易日 = accepted open fill（否决 balance 代理） ----------
+
+def _ruleset_with_min_days(n: int) -> Ruleset:
+    raw = yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+    for ph in raw["phases"]:
+        ph["min_trading_days"] = n
+    return Ruleset.model_validate(raw)
+
+
+def test_close_only_day_is_not_a_trading_day():
+    """二审复现用例：Day1 开仓，Day2 仅平仓（balance 因平仓盈亏与佣金
+    变化）。FTMO 口径 Day2 不计交易日——balance 变化代理会把两天都计入
+    并在 min_trading_days=2 下错误返回 Passed(trading_days=2)。"""
+    sim2 = ChallengeSimulator(_ruleset_with_min_days(2))
+    res = sim2.run(path([
+        (prg(2026, 7, 13, 9, 0), 100_000, 100_000),
+        (prg(2026, 7, 13, 12, 0), 99_995, 100_500, 1, 1),   # 开仓，佣金 −5
+        (prg(2026, 7, 14, 12, 0), 111_000, 111_000, 0, 0),  # 仅平仓，达标
+        (prg(2026, 7, 14, 20, 0), 111_000, 111_000, 0, 0),
+    ]))
+    assert res == Incomplete(phase="phase1",
+                             reasons=("min_trading_days_not_met",))
+
+
+def test_open_fill_counts_even_without_balance_change(sim):
+    """反方向漏计：零佣金开仓（balance 全程不变）也必须计交易日。
+    4 天各有 open fill、balance 恒 100k → 唯一缺口是利润目标。"""
+    res = sim.run(path([
+        (prg(2026, 7, 13, 9, 0), 100_000, 100_000),
+        (prg(2026, 7, 13, 12, 0), 100_000, 99_900, 1, 1),
+        (prg(2026, 7, 14, 12, 0), 100_000, 99_950, 1, 1),
+        (prg(2026, 7, 15, 12, 0), 100_000, 99_900, 1, 1),
+        (prg(2026, 7, 16, 12, 0), 100_000, 100_000, 1, 0),  # 全平，零盈亏
+    ]))
+    assert res == Incomplete(phase="phase1",
+                             reasons=("profit_target_not_reached",))
+
+
+# ---------- M4 二审回归：无持仓 = open_position_count（否决 equity==balance） ----------
+
+def test_flat_equity_with_open_positions_blocks_pass(sim):
+    """盈亏恰为零的持仓 / 对冲仓位使 equity == balance——该等式证明
+    不了『所有仓位已平』。open_position_count > 0 ⇒ 不得判 Passed；
+    真正平掉后才通过。"""
+    rows = _win_path()[:-1]
+    rows.append((prg(2026, 7, 16, 12, 0), 112_000, 112_000, 1, 2))  # 对冲双仓
+    assert sim.run(path(rows)) == Incomplete(
+        phase="phase1", reasons=("open_position_at_end",))
+    rows.append((prg(2026, 7, 17, 12, 0), 112_000, 112_000, 0, 0))  # 平掉
+    res = sim.run(path(rows))
+    assert res == Passed(phase="phase1", ts_utc_ms=prg(2026, 7, 17, 12, 0),
+                         trading_days=4)
+
+
+# ---------- 事件列 fail-closed ----------
+
+def test_event_columns_fail_closed(sim):
+    good = path([(prg(2026, 7, 13, 10, 0), 100_000, 100_000)])
+    with pytest.raises(AccountPathError, match="open_position_count"):
+        sim.run(good.drop("open_position_count", "open_fill_count"))
+    with pytest.raises(AccountPathError, match="open_fill_count"):
+        sim.run(good.drop("open_fill_count"))     # min_trading_days=4 > 0
+    with pytest.raises(AccountPathError, match="自相矛盾"):
+        sim.run(good.with_columns(                 # pos==0 但 equity != balance
+            pl.lit(99_000 * USD, dtype=pl.Int64).alias("equity_micro_usd")))
+    with pytest.raises(AccountPathError, match="负值"):
+        sim.run(good.with_columns(
+            pl.lit(-1, dtype=pl.Int64).alias("open_fill_count")))
+    with pytest.raises(AccountPathError, match="负值"):
+        sim.run(good.with_columns(
+            pl.lit(-1, dtype=pl.Int64).alias("open_position_count")))
+
+
+def test_min_trading_days_zero_allows_missing_fills():
+    """min_trading_days == 0 时 open_fill_count 可缺省（交易日不参与判定），
+    open_position_count 仍必需。"""
+    sim0 = ChallengeSimulator(_ruleset_with_min_days(0))
+    df = path([(prg(2026, 7, 13, 9, 0), 100_000, 100_000),
+               (prg(2026, 7, 13, 12, 0), 111_000, 111_000, 1, 0)])
+    res = sim0.run(df.drop("open_fill_count"))
+    assert res == Passed(phase="phase1", ts_utc_ms=prg(2026, 7, 13, 12, 0),
+                         trading_days=0)
+    with pytest.raises(AccountPathError, match="open_position_count"):
+        sim0.run(df.drop("open_fill_count", "open_position_count"))
+
+
+# ---------- 输入 fail-closed（核心三列） ----------
 
 def test_input_validation(sim):
     good = path([(prg(2026, 7, 13, 10, 0), 100_000, 100_000)])
@@ -380,13 +452,11 @@ def test_input_validation(sim):
 
 
 def test_explicit_initial_balance_overrides_first_row(sim):
-    """路径不从开局态开始：显式 initial 决定全部限额基数。
-    首行 balance 98k、equity 直接 94.9k：以 initial=100k 计，
-    day1 锚是 reset 时刻 balance=initial（首行在 reset 之后）？——
-    不：锚取『最后一条 ts ≤ reset 的行』，路径起点之前没有行，
-    锚回退为 initial 100k → 阈值 95k → 94.9k 违规。"""
+    """路径不从开局态开始：显式 initial 决定全部限额基数。锚取
+    『最后一条 ts ≤ reset 的行』，路径起点之前没有行 → 锚回退为
+    initial 100k → 阈值 95k → 首行 equity 94.9k 即违规。"""
     ts0 = prg(2026, 7, 13, 10, 0)
-    res = sim.run(path([(ts0, 98_000, 94_900)]),
+    res = sim.run(path([(ts0, 98_000, 94_900, 0, 1)]),
                   initial_balance_micro_usd=INITIAL)
     assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
                            ts_utc_ms=ts0)

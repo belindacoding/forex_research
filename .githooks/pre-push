@@ -16,7 +16,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "  无服务端保护，本 hook 是 force push 的唯一防线，不要绕过。" >&2
     exit 1
   fi
-  PROTECTED='^(engine/|data/|symbols/|mql5/include/|tools/|ledger/|\.github/|\.githooks/)'
+  PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/)'
   RANGE="$remote_sha..$local_sha"
   [ "$remote_sha" = "0000000000000000000000000000000000000000" ] && RANGE="$local_sha"
   HITS=$(git diff --name-only "$RANGE" 2>/dev/null | grep -E "$PROTECTED" || true)

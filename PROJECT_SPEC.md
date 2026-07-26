@@ -52,7 +52,7 @@
 
 | 角色 | 活跃时期 | 可写路径 | 执行机制 |
 |---|---|---|---|
-| `engine-maintainer` | 建设期（M0–M4）；研究期仅响应 `docs/engine-change-requests/` | `engine/`、`symbols/`、`mql5/include/Crucible/`、`tools/`、`.github/` —— **仅通过 PR** | 受保护分支 + CODEOWNERS + 人工 approve 后 merge |
+| `engine-maintainer` | 建设期（M0–M4）；研究期仅响应 `docs/engine-change-requests/` | `engine/`、`symbols/`、`rulesets/`、`mql5/include/Crucible/`、`tools/`、`.github/` —— **仅通过 PR** | 受保护分支 + CODEOWNERS + 人工 approve 后 merge |
 | `data-ingestor` | 数据下载/导入时 | `data/raw/`、`data/curated/`、`data/manifest.json` | 只能经 `tools/` 下的 CLI 执行，产物必须更新 manifest 哈希 |
 | `strategy-agent` | 研究期默认角色 | `hypotheses/`、`strategies/`、`research/`、`mql5/experts/`；`docs/market-structure/` 草稿走 PR | 直接提交到工作分支 |
 | `runtime` | 引擎进程本身 | `ledger/`、`runs/` | 由引擎代码持有写权限；任何 agent 不得手工写这两个目录 |
@@ -146,6 +146,9 @@ crucible/
 ├── symbols/                     # ⛔ 仅经 PR（strategy-agent 可起草，人工批准合入）
 │   ├── XAUUSD.yaml
 │   └── ...
+│
+├── rulesets/                    # ⛔ 仅 engine-maintainer 经 PR：FTMO 条款 YAML（§7.8）
+│   └── ftmo_challenge_2026_two_step_standard.yaml
 │
 ├── docs/
 │   ├── market-structure/        # 每品种一份事实清单 + Edge 矩阵

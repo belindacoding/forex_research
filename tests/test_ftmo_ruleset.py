@@ -123,6 +123,24 @@ def test_reject_extra_field_and_empty_lists():
     _reject(lambda r: r.__setitem__("phases", []))
 
 
+def test_reject_boolean_and_string_numerics():
+    """extra=forbid 挡不住 lax 类型转换：true→1.0 / "10"→10.0 会因 YAML
+    手误静默放宽规则（M4 二审 2026-07-26）。strict 模式必须全部拒绝。"""
+    _reject(lambda r: r["phases"][0].__setitem__("profit_target_pct", True))
+    _reject(lambda r: r["phases"][0].__setitem__("min_trading_days", True))
+    _reject(lambda r: r["phases"][0].__setitem__("profit_target_pct", "10"))
+    _reject(lambda r: r["phases"][0].__setitem__("min_trading_days", 4.0))
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "limit_pct", True))
+    # YAML 无引号的 00:00 被解析为六十进制 int 0——strict str 拒绝
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__("reset", 0))
+
+
+def test_containers_are_immutable(rs):
+    assert isinstance(rs.phases, tuple)
+    assert isinstance(rs.source_url, tuple)
+
+
 def test_load_rejects_non_mapping(tmp_path):
     p = tmp_path / "bad.yaml"
     p.write_text("- just\n- a list\n")
@@ -201,5 +219,43 @@ def test_check_rulesets_cli(tmp_path):
     assert _run_tool(empty).returncode == 1                 # 无 YAML 也算失败
 
 
+def test_check_rulesets_github_annotations(tmp_path):
+    """CI 用 --github 输出 annotation：超期 → ::warning，schema 错误 /
+    未来日期 → ::error 且 job 失败（M4 二审：告警必须真出现在 CI 上）。"""
+    today = date.today()
+    stale = tmp_path / "stale"
+    _write_ruleset(stale, (today - timedelta(days=200)).isoformat())
+    r = _run_tool(stale, "--github")
+    assert r.returncode == 0 and "::warning file=" in r.stdout
+
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "rs.yaml").write_text("ruleset_id: x\n")
+    r = _run_tool(broken, "--github")
+    assert r.returncode == 1 and "::error file=" in r.stdout
+    assert "\n" not in max(
+        (ln for ln in r.stdout.splitlines() if ln.startswith("::error")),
+        key=len)   # annotation 单行
+
+
 def test_repo_rulesets_dir_passes_check():
     assert _run_tool(REPO / "rulesets").returncode == 0
+
+
+def test_ci_and_governance_wiring():
+    """二审阻断项回归：freshness job 必须调用真实脚本、装依赖、不吞错；
+    rulesets/ 必须进 CODEOWNERS、pre-push 与 CI protected-paths 正则、
+    §2 角色矩阵（只改 pre-commit 不构成保护）。"""
+    ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "check_rulesets.py rulesets/ --github" in ci
+    assert "check_ruleset_freshness" not in ci
+    assert "|| echo" not in ci
+    freshness = ci[ci.index("ruleset-freshness"):]
+    assert "setup-uv" in freshness and "uv sync" in freshness
+    assert "|rulesets/" in ci        # protected-paths 正则
+    assert "/rulesets/" in (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    assert "|rulesets/" in (REPO / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    assert '"rulesets/"' in (REPO / ".githooks" / "pre-commit").read_text(encoding="utf-8")
+    spec = (REPO / "PROJECT_SPEC.md").read_text(encoding="utf-8")
+    assert "`rulesets/`、`mql5/include/Crucible/`" in spec   # §2 行
+    assert "├── rulesets/" in spec                            # 仓库树

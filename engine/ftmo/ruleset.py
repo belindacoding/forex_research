@@ -29,7 +29,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.run import canonical_json_bytes
 from engine.clock.timebase import parse_wall_tz
 
-FTMO_RULESET_SCHEMA_VERSION = "frs-1.0.0"
+FTMO_RULESET_SCHEMA_VERSION = "frs-1.1.0"   # 1.1.0: strict 类型（bool/str 不再
+                                             # 静默转数值）、tuple 不可变容器
+                                             # （M4 二审 2026-07-26）
 
 VERIFIED_ON_MAX_AGE_DAYS = 90
 
@@ -51,7 +53,12 @@ def pct_amount_micro(base_micro: int, pct: float, *, rounding: str) -> int:
 
 
 class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    """extra=forbid 只挡未知键，挡不住类型宽松转换：lax 模式下
+    `profit_target_pct: true` 会被接受为 1.0，YAML 手误直接放宽规则
+    （M4 二审 2026-07-26）。strict=True 拒绝 bool→数值、str→数值等
+    全部隐式转换；YAML 无引号的 `00:00`（六十进制 int）也会被 str
+    字段拒绝。仅 date / list→tuple 两处显式放行 lax。"""
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 def _finite_pct(v: float) -> float:
@@ -105,14 +112,14 @@ class PhaseRules(_StrictModel):
 
 class Ruleset(_StrictModel):
     ruleset_id: str = Field(min_length=1)
-    verified_on: date
-    source_url: list[str] = Field(min_length=1)
-    phases: list[PhaseRules] = Field(min_length=1)
+    verified_on: date = Field(strict=False)          # 允许 "2026-07-25" ISO 串
+    source_url: tuple[str, ...] = Field(min_length=1, strict=False)
+    phases: tuple[PhaseRules, ...] = Field(min_length=1, strict=False)
     restrictions: dict = Field(default_factory=dict)
 
     @field_validator("phases")
     @classmethod
-    def _v_unique_names(cls, v: list[PhaseRules]) -> list[PhaseRules]:
+    def _v_unique_names(cls, v: tuple[PhaseRules, ...]) -> tuple[PhaseRules, ...]:
         names = [p.name for p in v]
         if len(names) != len(set(names)):
             raise ValueError(f"phase 名称重复: {names}")
