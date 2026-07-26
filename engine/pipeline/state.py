@@ -13,7 +13,7 @@ status == s(x-1) 时。run 协议的 stage 白名单因此不再是字符串集�
 
 from __future__ import annotations
 
-PIPELINE_VERSION = "pipe-1.0.0"
+PIPELINE_VERSION = "pipe-1.1.0"  # 1.1.0: 回退后阶段 run 佐证必须重新建立
 
 # 全部合法状态
 STATUSES = frozenset({

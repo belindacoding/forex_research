@@ -21,7 +21,7 @@ from blake3 import blake3
 
 from engine.ledger import TrialLedger
 
-EVIDENCE_VERSION = "evd-1.0.0"
+EVIDENCE_VERSION = "evd-1.1.0"  # hypothesis + 数据窗口 + run seed 身份绑定
 
 KINDS = ("vector_screen", "paranoid")
 
@@ -57,13 +57,18 @@ def write_evidence(*, runs_dir: Path, ledger: TrialLedger, trial_id: str,
 
 
 def load_verified_evidence(*, runs_dir: Path, ledger: TrialLedger,
-                           trial_id: str, stage: str, kind: str) -> dict:
+                           trial_id: str, stage: str, kind: str,
+                           hypothesis_id: str) -> dict:
     """核验并读取证据：ledger 行存在 + 文件存在 + 内容哈希一致。
     任一不满足抛 EvidenceError（fail-closed）。"""
     row = ledger.evidence_entry(trial_id, stage, kind)
     if row is None:
         raise EvidenceError(
             f"trial {trial_id!r} 在 {stage} 阶段没有 {kind} 证据登记")
+    if row.get("hypothesis_id") != hypothesis_id:
+        raise EvidenceError(
+            f"证据 ledger 行属于 {row.get('hypothesis_id')!r}，"
+            f"不能用于 {hypothesis_id!r}")
     p = Path(runs_dir) / row["evidence_path"]
     if not p.is_file():
         raise EvidenceError(f"证据文件缺失: {p}")
@@ -72,6 +77,9 @@ def load_verified_evidence(*, runs_dir: Path, ledger: TrialLedger,
         raise EvidenceError(
             f"证据文件 {p} 内容与 ledger 登记哈希不符——文件被改动")
     doc = json.loads(raw)
-    if doc.get("trial_id") != trial_id or doc.get("kind") != kind:
+    if (doc.get("trial_id") != trial_id or doc.get("kind") != kind
+            or doc.get("stage") != stage
+            or doc.get("hypothesis_id") != hypothesis_id):
         raise EvidenceError(f"证据文件 {p} 身份字段与查询不符")
+    doc["_verified_content_hash"] = row["config_hash"]
     return doc

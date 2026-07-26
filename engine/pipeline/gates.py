@@ -17,6 +17,7 @@ holdout 数据锁（§8.3 的另一半）：非 S5 阶段触碰 manifest 声明�
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from engine.ledger import TrialLedger
@@ -30,7 +31,9 @@ class GateRejected(Exception):
 
 def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
                       ledger: TrialLedger, runs_dir: Path,
-                      git_sha: str, config_hash: str) -> dict:
+                      git_sha: str, config_hash: str,
+                      data_manifest_hash: str, partitions: list[str],
+                      run_seed_key: str) -> dict:
     """全部闸门；通过返回 meta 附加信息（holdout 解锁引用等）。"""
     extra: dict = {}
 
@@ -54,23 +57,35 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
         try:
             ev = load_verified_evidence(runs_dir=runs_dir, ledger=ledger,
                                         trial_id=trial_id, stage="S3",
-                                        kind="vector_screen")
+                                        kind="vector_screen",
+                                        hypothesis_id=hypothesis_id)
         except EvidenceError as e:
             raise GateRejected(
                 f"S3 run 需要同 trial 的向量化筛选证据: {e}"
                 "（先 `crucible vector-screen`）") from e
-        extra["vector_screen_evidence"] = ev.get("content_hash_self")
+        if ev.get("net_expectation_positive") is not True:
+            raise GateRejected(
+                "向量化筛选在悲观成本下净期望不为正——不得进入 S3")
+        _check_data_binding(ev, data_manifest_hash=data_manifest_hash,
+                            partitions=partitions, label="向量化筛选",
+                            tick_partitions_only=True)
+        extra["vector_screen_evidence"] = ev["_verified_content_hash"]
     elif stage == "S4":
         try:
             ev = load_verified_evidence(runs_dir=runs_dir, ledger=ledger,
                                         trial_id=trial_id, stage="S4",
-                                        kind="paranoid")
+                                        kind="paranoid",
+                                        hypothesis_id=hypothesis_id)
         except EvidenceError as e:
             raise GateRejected(
                 f"S4 run 需要该策略的 paranoid 通过报告: {e}"
                 "（经 `crucible run --stage S4` 自动前置，或先 "
                 "`crucible paranoid`）") from e
-        if not ev.get("passed"):
+        if (ev.get("passed") is not True
+                or ev.get("deterministic") is not True
+                or not isinstance(ev.get("n_probes"), int)
+                or ev["n_probes"] < 1
+                or ev.get("violations") not in ([], ())):
             raise GateRejected("paranoid 报告为不通过——S4 拒绝运行（铁律 2）")
         if ev.get("git_sha") != git_sha:
             raise GateRejected(
@@ -80,6 +95,14 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
             raise GateRejected(
                 "paranoid 报告绑定的 config_hash 与本次 run 不符——"
                 "配置已变，重跑 paranoid")
+        _check_data_binding(ev, data_manifest_hash=data_manifest_hash,
+                            partitions=partitions, label="paranoid",
+                            tick_partitions_only=False)
+        if ev.get("run_seed_key") != run_seed_key:
+            raise GateRejected(
+                "paranoid 报告的随机种子身份与本次 run_id 不符——"
+                "数据/环境/种子已变，重跑 paranoid")
+        extra["paranoid_evidence"] = ev["_verified_content_hash"]
     elif stage == "S5":
         row = ledger.holdout_unlock_entry(hypothesis_id)
         if row is None:
@@ -89,6 +112,24 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
         extra["holdout_unlock_ts"] = row.get("ts")
 
     return extra
+
+
+def _check_data_binding(ev: dict, *, data_manifest_hash: str,
+                        partitions: list[str], label: str,
+                        tick_partitions_only: bool) -> None:
+    if ev.get("data_manifest_hash") != data_manifest_hash:
+        raise GateRejected(
+            f"{label}证据绑定的 data_manifest_hash 与本次 run 不符")
+    expected = list(partitions)
+    actual = list(ev.get("partitions_read") or ())
+    if tick_partitions_only:
+        prefix = "curated/ticks/"
+        expected = [p for p in expected if p.startswith(prefix)]
+        actual = [p for p in actual if p.startswith(prefix)]
+    if sorted(actual) != sorted(expected):
+        raise GateRejected(
+            f"{label}证据绑定的 partitions_read 与本次 run 不符——"
+            "不得用其他样本窗口的证据放行")
 
 
 def check_holdout_partitions(*, stage: str, partitions: list[str],
@@ -106,3 +147,25 @@ def check_holdout_partitions(*, stage: str, partitions: list[str],
     if not ledger.has_holdout_unlock(hypothesis_id):
         raise GateRejected(
             f"S5 读取 holdout 分区 {sorted(hit)} 前必须先解锁（§8.3）")
+
+
+def authorize_data_access(*, repo_root: Path, stage: str,
+                          partitions: list[str], hypothesis_id: str,
+                          ledger: TrialLedger) -> None:
+    """在读取任何数据字节之前执行 holdout 授权。
+
+    ``start_run`` 仍会在消费登记前复验；runner/screen 调用本函数是为了
+    封住“先读取/执行 holdout，随后正式 run 才拒绝”的时序漏洞。
+    """
+    manifest_path = Path(repo_root) / "data" / "manifest.json"
+    if not manifest_path.exists():
+        raise GateRejected("data/manifest.json 不存在——数据未登记不得读取")
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        check_holdout_partitions(
+            stage=stage, partitions=list(partitions), manifest=manifest,
+            hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected:
+        raise
+    except Exception as e:
+        raise GateRejected(f"holdout manifest 校验失败: {e}") from e

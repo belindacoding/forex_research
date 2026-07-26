@@ -21,89 +21,90 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import polars as pl
+from blake3 import blake3
 
-from engine.backtest.fills import Tick
 from engine.backtest.paranoid import PARANOID_VERSION
 from engine.backtest.run import (RunConfig, RunRejected, _load_macro_bound,
-                                 _load_ticks_bound, config_hash, git_state,
-                                 run_backtest)
+                                 _iter_tick_frames_bound, canonical_json_bytes,
+                                 config_hash, env_manifest, git_state,
+                                 make_run_id, run_backtest)
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import write_evidence
 from engine.pipeline.paranoid_worker import write_frame
 
-RUNNER_VERSION = "runner-1.0.0"
+RUNNER_VERSION = "runner-1.1.0"  # paranoid tick IPC 逐分区流式传输
 
 
 class ParanoidFailed(Exception):
     pass
 
 
-def _ticks_df(ticks: list[Tick]) -> pl.DataFrame:
-    return pl.DataFrame({"ts_utc_ms": [t.ts_utc_ms for t in ticks],
-                         "bid": [t.bid for t in ticks],
-                         "ask": [t.ask for t in ticks]},
-                        schema={"ts_utc_ms": pl.Int64, "bid": pl.Float64,
-                                "ask": pl.Float64})
-
-
 def _run_worker(*, repo_root: Path, cfg: RunConfig, seeds: dict,
-                ticks_df: pl.DataFrame, macro_frames: dict,
+                partitions: list[str], macro_frames: dict,
+                seed_key: str, cutoff_ts_ms: int | None = None,
                 timeout_s: int = 3600) -> list[dict]:
-    """一个子进程 = 一次隔离重跑。载荷只含（可能已截断的）数据。"""
+    """一个子进程 = 一次隔离重跑。
+
+    父进程逐分区把列式 IPC 写进临时序列化流；不构造全窗口 ``Tick`` 列表，
+    也不把整个 payload 复制给 ``communicate(bytes)``。子进程只从 stdin
+    逐帧消费，仍然没有 data/ 文件入口。
+    """
     header = {"config": cfg.canonical(), "repo_root": str(repo_root),
               "macro_names": sorted(macro_frames),
-              "seeds": seeds, "seed_key": config_hash(cfg.canonical())}
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "engine.pipeline.paranoid_worker"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, cwd=repo_root)
-    try:
-        buf = io.BytesIO()
-        write_frame(buf, json.dumps(header, ensure_ascii=False).encode())
-        b = io.BytesIO()
-        ticks_df.write_ipc(b, compression="zstd")
-        write_frame(buf, b.getvalue())
+              "seeds": seeds, "seed_key": seed_key,
+              "tick_frames_until_eof": True}
+    with tempfile.TemporaryFile() as payload:
+        write_frame(payload, json.dumps(header, ensure_ascii=False).encode())
         for name in header["macro_names"]:
             b = io.BytesIO()
             macro_frames[name].write_ipc(b, compression="zstd")
-            write_frame(buf, b.getvalue())
-        out, err = proc.communicate(buf.getvalue(), timeout=timeout_s)
-    except Exception:
-        proc.kill()
-        raise
+            write_frame(payload, b.getvalue())
+        for _, df in _iter_tick_frames_bound(
+                repo_root, partitions, columns=["ts_utc_ms", "bid", "ask"]):
+            if cutoff_ts_ms is not None:
+                df = df.filter(pl.col("ts_utc_ms") <= cutoff_ts_ms)
+            if df.height == 0:
+                continue
+            b = io.BytesIO()
+            df.write_ipc(b, compression="zstd")
+            write_frame(payload, b.getvalue())
+        payload.seek(0)
+        proc = subprocess.run(
+            [sys.executable, "-m", "engine.pipeline.paranoid_worker"],
+            stdin=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cwd=repo_root, timeout=timeout_s)
     if proc.returncode != 0:
         raise ParanoidFailed(
             f"paranoid 子进程退出码 {proc.returncode}: "
-            f"{err.decode(errors='replace')[-2000:]}")
-    return json.loads(out)["decisions"]
+            f"{proc.stderr.decode(errors='replace')[-2000:]}")
+    return json.loads(proc.stdout)["decisions"]
 
 
 def paranoid_subprocess_check(*, repo_root: Path, cfg: RunConfig, seeds: dict,
-                              ticks: list[Tick], macro_frames: dict,
-                              probe_ts_ms: list[int]) -> dict:
+                              partitions: list[str], macro_frames: dict,
+                              probe_ts_ms: list[int], seed_key: str) -> dict:
     """子进程隔离版 paranoid（语义与 engine.backtest.paranoid 同构：
     确定性预检 + 截断前缀比对；空探针判不通过）。返回报告 dict。"""
     if not probe_ts_ms:
         return {"passed": False, "n_probes": 0, "violations": [],
                 "deterministic": True,
                 "note": "空探针列表判不通过（par-1.2.0 契约）"}
-    tdf = _ticks_df(ticks)
-    kw = dict(repo_root=repo_root, cfg=cfg, seeds=seeds)
-    full = _run_worker(ticks_df=tdf, macro_frames=macro_frames, **kw)
-    again = _run_worker(ticks_df=tdf, macro_frames=macro_frames, **kw)
+    kw = dict(repo_root=repo_root, cfg=cfg, seeds=seeds,
+              partitions=partitions, seed_key=seed_key)
+    full = _run_worker(macro_frames=macro_frames, **kw)
+    again = _run_worker(macro_frames=macro_frames, **kw)
     if full != again:
         return {"passed": False, "n_probes": 0, "violations": [],
                 "deterministic": False}
     violations = []
     for T in sorted(probe_ts_ms):
-        trunc_ticks = tdf.filter(pl.col("ts_utc_ms") <= T)
         trunc_macro = {name: df.filter(pl.col("available_at") <= T)
                        for name, df in macro_frames.items()}
-        partial = _run_worker(ticks_df=trunc_ticks, macro_frames=trunc_macro,
-                              **kw)
+        partial = _run_worker(macro_frames=trunc_macro, cutoff_ts_ms=T, **kw)
         expected = [d for d in full if d["ts_utc_ms"] <= T]
         for i in range(max(len(expected), len(partial))):
             f = expected[i] if i < len(expected) else None
@@ -116,6 +117,38 @@ def paranoid_subprocess_check(*, repo_root: Path, cfg: RunConfig, seeds: dict,
             "violations": violations, "deterministic": True}
 
 
+def _tick_bounds(*, repo_root: Path,
+                 partitions: list[str]) -> tuple[int, int]:
+    first: int | None = None
+    last: int | None = None
+    prev: int | None = None
+    for part, df in _iter_tick_frames_bound(
+            repo_root, partitions, columns=["ts_utc_ms"]):
+        if df.height == 0:
+            continue
+        ts = df["ts_utc_ms"]
+        if not ts.is_sorted():
+            raise RunRejected(f"分区 {part!r} tick 时间戳非单调")
+        lo, hi = int(ts[0]), int(ts[-1])
+        if prev is not None and lo < prev:
+            raise RunRejected(f"tick 分区间时间戳倒退: {lo} < {prev}")
+        first = lo if first is None else first
+        last = hi
+        prev = hi
+    if first is None or last is None:
+        raise RunRejected("分区内没有 tick——无法做 paranoid 检查")
+    return first, last
+
+
+def _probes_from_bounds(t0: int, t1: int, *, n: int,
+                        timeframe_ms: int) -> list[int]:
+    span = t1 - t0
+    return sorted({
+        (t0 + span * (i + 1) // (n + 1)) // timeframe_ms * timeframe_ms
+        for i in range(n)
+    })
+
+
 def run_paranoid_and_record(*, repo_root: Path, runs_dir: Path,
                             ledger: TrialLedger, trial_id: str,
                             hypothesis_id: str, cfg: RunConfig,
@@ -123,24 +156,41 @@ def run_paranoid_and_record(*, repo_root: Path, runs_dir: Path,
                             n_probes: int = 4) -> dict:
     """加载数据 → 子进程 paranoid → 写证据（含失败——失败也是证据，
     S4 闸门只认 passed=true 的报告）。"""
-    from engine.backtest.paranoid import default_probes
+    from engine.pipeline.gates import GateRejected, authorize_data_access
 
-    tick_stream, _ = _load_ticks_bound(repo_root, partitions)
-    ticks = list(tick_stream)
-    if not ticks:
-        raise RunRejected("分区内没有 tick——无法做 paranoid 检查")
-    macro_frames, _ = _load_macro_bound(repo_root, cfg.features)
-    probes = default_probes(ticks, n=n_probes, timeframe_ms=cfg.timeframe_ms)
+    partitions_read = list(partitions) + list(dict.fromkeys(cfg.features.values()))
+    try:
+        authorize_data_access(
+            repo_root=repo_root, stage="S4", partitions=partitions_read,
+            hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
+    macro_frames, macro_parts = _load_macro_bound(repo_root, cfg.features)
+    partitions_read = list(partitions) + macro_parts
+    manifest = json.loads(
+        (Path(repo_root) / "data" / "manifest.json").read_text())
+    data_manifest_hash = manifest["manifest_hash"]
+    git_sha = git_state(repo_root)
+    env_hash = blake3(canonical_json_bytes(env_manifest(repo_root))).hexdigest()
+    run_seed_key = make_run_id(
+        config_hash(cfg.canonical()), data_manifest_hash, git_sha, env_hash,
+        seeds, partitions_read, "S4")
+    t0, t1 = _tick_bounds(repo_root=repo_root, partitions=partitions)
+    probes = _probes_from_bounds(
+        t0, t1, n=n_probes, timeframe_ms=cfg.timeframe_ms)
     report = paranoid_subprocess_check(
-        repo_root=repo_root, cfg=cfg, seeds=seeds, ticks=ticks,
-        macro_frames=macro_frames, probe_ts_ms=probes)
+        repo_root=repo_root, cfg=cfg, seeds=seeds, partitions=partitions,
+        macro_frames=macro_frames, probe_ts_ms=probes,
+        seed_key=run_seed_key)
     payload = {"paranoid_version": PARANOID_VERSION,
                "runner_version": RUNNER_VERSION,
                "isolation": "subprocess+audit-hook",
-               "git_sha": git_state(repo_root),
+               "git_sha": git_sha,
                "run_config_hash": config_hash(cfg.canonical()),
                "strategy_name": cfg.strategy_name,
-               "partitions": sorted(partitions),
+               "data_manifest_hash": data_manifest_hash,
+               "partitions_read": sorted(partitions_read),
+               "run_seed_key": run_seed_key,
                "macro_truncation": "available_at<=T",
                **report}
     write_evidence(runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,

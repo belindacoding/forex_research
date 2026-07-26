@@ -4,6 +4,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      bootstrap_ledger_anchor:
+        description: "仅首次/人工审计后的灾难恢复：允许重建缺失的 ledger 锚"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  # main 的锚推进必须串行；PR 只跑 check，不接触信任根。
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && 'main-ledger' || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -23,23 +35,24 @@ jobs:
         run: uv run python tools/check_rulesets.py rulesets/ --github
       - run: make check
       - name: 恢复 ledger 外部锚（CI 侧 cache，仓库文件之外）
-        # 本地整套伪造 {trials.jsonl, .head} 过得了本地校验，过不了
-        # 「上次 CI 见过的链尾」对账（m5-backlog 3）。restore-keys 前缀
-        # 命中最近一次锚。
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/restore@v4
         with:
           path: .ci-ledger-anchor
           key: ledger-anchor-${{ github.run_id }}
           restore-keys: |
             ledger-anchor-
-      - name: Ledger 外部锚对账
-        run: uv run python tools/ledger_anchor.py --anchor .ci-ledger-anchor/anchor.json --github
+      - name: Ledger 外部锚对账（锚缺失默认 fail-closed）
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          LEDGER_BOOTSTRAP_ARG: ${{ inputs.bootstrap_ledger_anchor == true && '--bootstrap' || '' }}
+        run: uv run python tools/ledger_anchor.py --anchor .ci-ledger-anchor/anchor.json --github $LEDGER_BOOTSTRAP_ARG
       - name: 保存推进后的锚（仅对账通过时——失败不得污染锚）
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/cache/save@v4
         with:
           path: .ci-ledger-anchor
           key: ledger-anchor-${{ github.run_id }}
-
   protected-paths:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

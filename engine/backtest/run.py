@@ -31,7 +31,7 @@ import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from blake3 import blake3
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -39,9 +39,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.fills import FILL_MODEL_VERSION
 from engine.ledger import LedgerError, TrialLedger
 
-RUN_PROTOCOL_VERSION = "run-1.4.0"   # 1.4.0: stage 白名单升级为状态机查询 +
-                                      # S3/S4/S5 阶段前置证据闸门 + holdout
-                                      # 分区锁 + S2 screen 产物集（M5）
+RUN_PROTOCOL_VERSION = "run-1.5.0"   # 1.5.0: 阶段证据绑定 hypothesis /
+                                      # manifest / partitions / run seed 身份；
+                                      # 数据读取前 holdout fail-closed
+                                      # 1.4.0: 状态机查询 + S3/S4/S5 证据闸门
+                                      # + holdout 分区锁 + S2 screen 产物集
                                       # 1.3.0: stage 进 run_id、TOCTOU 消除、
                                       # seeds 时序契约、产物 schema 校验
 
@@ -506,7 +508,7 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     重复 run 在**消费前**拒绝——否则新登记会永久停在 running
     （Codex 四审 2026-07-25）。
 
-    M5（run-1.4.0）：stage 白名单从字符串集合升级为**状态机查询** +
+    M5（run-1.5.0）：stage 白名单从字符串集合升级为**状态机查询** +
     阶段前置证据闸门（S3 向量化证据 / S4 paranoid 报告 / S5 holdout
     解锁）+ holdout 分区锁——全部在消费登记之前，fail-closed。"""
     from engine.pipeline.gates import (GateRejected, check_holdout_partitions,
@@ -517,11 +519,16 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     validate_seeds(seeds)                          # 键+值域，消费登记之前
 
     sha = git_state(repo_root)                     # dirty → RunRejected
+    env = env_manifest(repo_root)
+    env_hash = blake3(canonical_json_bytes(env)).hexdigest()
+    run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds,
+                         list(partitions_read), stage)
     try:
         gate_extra = check_stage_entry(
             stage=stage, hypothesis_id=hypothesis_id, trial_id=trial_id,
             ledger=ledger, runs_dir=Path(runs_dir), git_sha=sha,
-            config_hash=cfg_hash)
+            config_hash=cfg_hash, data_manifest_hash=data_manifest_hash,
+            partitions=list(partitions_read), run_seed_key=run_id)
         manifest_path = Path(repo_root) / "data" / "manifest.json"
         if manifest_path.exists():
             check_holdout_partitions(
@@ -530,10 +537,6 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
                 hypothesis_id=hypothesis_id, ledger=ledger)
     except GateRejected as e:
         raise RunRejected(str(e)) from e
-    env = env_manifest(repo_root)
-    env_hash = blake3(canonical_json_bytes(env)).hexdigest()
-    run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds,
-                         list(partitions_read), stage)
 
     if (Path(runs_dir) / run_id).exists():         # 消费登记之前查重
         raise RunRejected(
@@ -650,6 +653,36 @@ def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str
     return tick_stream(), manifest["manifest_hash"]
 
 
+def _iter_tick_frames_bound(
+        repo_root: Path, partitions: list[str],
+        columns: list[str] | None = None) -> Iterator[tuple[str, object]]:
+    """逐分区读取 manifest 绑定的 tick DataFrame。
+
+    每次只驻留一个分区；哈希校验与 parquet 解析作用于同一份字节。该接口
+    供 paranoid 的列式序列化通道使用，避免先构造全窗口 Python ``Tick``
+    列表。返回的 DataFrame 不得跨迭代长期缓存。
+    """
+    import io
+
+    import polars as pl
+
+    manifest_path = Path(repo_root) / "data" / "manifest.json"
+    if not manifest_path.exists():
+        raise RunRejected("data/manifest.json 不存在——数据未登记不得读取")
+    manifest = json.loads(manifest_path.read_text())
+    for part in sorted(partitions):
+        entry = manifest.get("files", {}).get(part)
+        if entry is None:
+            raise RunRejected(f"分区 {part!r} 未在 manifest 登记")
+        raw = (Path(repo_root) / "data" / part).read_bytes()
+        if blake3(raw).hexdigest() != entry["blake3"]:
+            raise RunRejected(
+                f"分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
+        df = pl.read_parquet(io.BytesIO(raw), columns=columns)
+        del raw
+        yield part, df
+
+
 def _load_macro_bound(repo_root: Path,
                       features: dict[str, str]) -> tuple[dict, list[str]]:
     """特征名 → manifest 绑定的宏观三时间戳 frame（与 tick 同等强度：
@@ -690,16 +723,35 @@ def _load_macro_bound(repo_root: Path,
 
 
 def macro_series_from_frames(frames: dict) -> dict:
-    """三时间戳 frame → as-of 查询序列 (available_at 升序数组, 值数组)。
-    行按 (available_at, event_time, vintage) 排序——t 时刻的特征值 =
-    available_at ≤ t 的最后一行（修订以发布时刻为准，§7.4）。"""
+    """三时间戳 frame → point-in-time 状态序列。
+
+    t 时刻先在 ``available_at <= t`` 的记录中选择最新 ``event_time``，
+    再取该事件当时可得的最新 vintage。不能简单取最后发布的一行：旧事件
+    的晚到修订不得覆盖已经发布的更新事件。
+    """
     import numpy as np
 
     out = {}
     for name, df in frames.items():
-        s = df.sort(["available_at", "event_time", "vintage"])
-        out[name] = (s["available_at"].to_numpy().astype(np.int64),
-                     s["value"].to_numpy().astype(np.float64))
+        s = df.sort(
+            ["available_at", "event_time", "ingested_at", "vintage"])
+        avail_out: list[int] = []
+        values_out: list[float] = []
+        newest_event: int | None = None
+        for available_at, event_time, _, _, value in s.select(
+                ["available_at", "event_time", "ingested_at", "vintage",
+                 "value"]).iter_rows():
+            event_time = int(event_time)
+            if newest_event is None or event_time > newest_event:
+                newest_event = event_time
+            elif event_time < newest_event:
+                continue
+            # 同一最新事件的后续 vintage 更新状态；同 available_at 多行时
+            # 排序保证最新 event/vintage 位于最后，searchsorted(right) 取它。
+            avail_out.append(int(available_at))
+            values_out.append(float(value))
+        out[name] = (np.asarray(avail_out, dtype=np.int64),
+                     np.asarray(values_out, dtype=np.float64))
     return out
 
 
@@ -749,6 +801,14 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
 
     if not isinstance(config, RunConfig):
         raise RunRejected("config 必须是 RunConfig（pydantic）实例")
+    from engine.pipeline.gates import GateRejected, authorize_data_access
+    try:
+        authorize_data_access(
+            repo_root=repo_root, stage=stage,
+            partitions=list(partitions) + list(config.features.values()),
+            hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
     feature_frames, macro_parts = _load_macro_bound(repo_root, config.features)
 

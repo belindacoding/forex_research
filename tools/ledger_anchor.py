@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Ledger 外部锚（m5-backlog 第 3 项：掉电级/管理员级防篡改）。
+"""Ledger 仓库外锚（m5-backlog 第 3 项：CI 已见历史的回滚检测）。
 
 本地 head 文件只防进程内异常——整套 {trials.jsonl, .head} 一起伪造时
 本地校验照样通过。外部锚把「上一次 CI 见过的链尾」存到 CI 侧
-（actions/cache，仓库文件之外），每次 push 对账：
+（actions/cache，仓库文件之外），每次 main push 串行对账：
 
 1. verify_chain()——链本身必须自洽（断链/截断/洗白在此暴露）
 2. 有锚时：当前行数 ≥ 锚行数，且**锚位置那一行的 blake3 与锚一致**
    ——历史前缀 append-only；改写/回滚已被 CI 见过的记录必然暴露
 3. 对账通过后把锚推进到当前链尾
+
+cache 不是不可删除的信任根；因此锚缺失一律失败，只有带审计记录的显式
+``--bootstrap`` 才能重建。它保证“不会静默失忆”，不声称能阻止管理员
+主动删除 cache 并批准灾难恢复。
 
 用法：
     ledger_anchor.py --verify-only            # make check：只验链
@@ -41,18 +45,37 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
     hypothesis 至多一条。"""
     from engine.pipeline.state import IllegalTransition, check_transition
 
+    from engine.pipeline.state import STATUS_NEEDS_COMPLETED_RUN
+
     cur: dict[str, str] = {}
+    completed_since_transition: dict[str, set[str]] = {}
     unlocked: set[str] = set()
     for i, e in enumerate(led.entries(), start=1):
-        if e["status"] == "transition":
+        if e["status"] == "completed":
+            completed_since_transition.setdefault(
+                e["hypothesis_id"], set()).add(e["stage"])
+        elif e["status"] == "transition":
             h = e["hypothesis_id"]
+            previous = cur.get(h, "backlog")
             try:
-                check_transition(cur.get(h, "backlog"), e["stage"])
+                check_transition(previous, e["stage"])
             except IllegalTransition as exc:
                 raise LedgerError(f"第 {i} 行：{h} 非法状态迁移——{exc}") from exc
+            need = STATUS_NEEDS_COMPLETED_RUN.get(e["stage"])
+            is_control_reset = previous == "s5" and e["stage"] == "s3"
+            if (need and not is_control_reset
+                    and need not in completed_since_transition.get(h, set())):
+                raise LedgerError(
+                    f"第 {i} 行：{h} 迁移到 {e['stage']} 缺少当前状态建立后"
+                    f"的 {need} completed run")
             cur[h] = e["stage"]
+            completed_since_transition[h] = set()
         elif e["status"] == "holdout_unlocked":
             h = e["hypothesis_id"]
+            if cur.get(h) != "s4":
+                raise LedgerError(
+                    f"第 {i} 行：{h} 在状态 {cur.get(h, 'backlog')!r}"
+                    "解锁 holdout；必须先通过 S4")
             if h in unlocked:
                 raise LedgerError(f"第 {i} 行：{h} 重复 holdout 解锁（§8.3）")
             unlocked.add(h)
@@ -72,6 +95,9 @@ def main() -> int:
     ap.add_argument("--ledger", default=str(REPO / "ledger" / "trials.jsonl"))
     ap.add_argument("--anchor", help="锚文件路径（CI cache 内）")
     ap.add_argument("--verify-only", action="store_true")
+    ap.add_argument(
+        "--bootstrap", action="store_true",
+        help="仅首次初始化时允许锚缺失；常规 CI 禁用，锚缺失必须 fail-closed")
     ap.add_argument("--github", action="store_true")
     args = ap.parse_args()
 
@@ -96,6 +122,10 @@ def main() -> int:
     lines = _lines(Path(args.ledger))
     anchor_path = Path(args.anchor)
     if anchor_path.exists():
+        if args.bootstrap:
+            _emit("error", "--bootstrap 仅用于锚不存在的首次初始化",
+                  args.github)
+            return 2
         anchor = json.loads(anchor_path.read_text())
         a_n, a_hash = anchor["n_entries"], anchor["line_blake3"]
         if len(lines) < a_n:
@@ -110,7 +140,14 @@ def main() -> int:
             return 1
         print(f"✓ 外部锚对账通过（锚于第 {a_n} 行，现 {len(lines)} 行）")
     else:
-        _emit("notice", "外部锚不存在——首次建锚", args.github)
+        if not args.bootstrap:
+            _emit(
+                "error",
+                "外部锚缺失——拒绝自动重建；cache 被删除/淘汰与首次初始化"
+                "不可区分。仅经人工审计后用 --bootstrap 一次性建锚",
+                args.github)
+            return 1
+        _emit("notice", "经显式 --bootstrap 首次建锚", args.github)
 
     anchor_path.parent.mkdir(parents=True, exist_ok=True)
     anchor_path.write_text(json.dumps({

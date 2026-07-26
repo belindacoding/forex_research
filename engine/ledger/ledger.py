@@ -150,6 +150,28 @@ class TrialLedger:
                    and e["hypothesis_id"] == hypothesis_id
                    and e["stage"] == stage for e in self.entries())
 
+    def completed_run_since_current_state(self, hypothesis_id: str,
+                                          stage: str) -> bool:
+        """当前状态建立之后是否完成过 ``stage`` run。
+
+        不能用“历史上存在过”作为新一轮迁移的佐证：例如 s5→s3 回退修改
+        风险配置后，旧 S4/S5 run 已失效。ledger 行序就是权威时序，避免
+        秒级 ``ts`` 相同带来的歧义。
+        """
+        entries = self.entries()
+        boundary = -1
+        for i, e in enumerate(entries):
+            if (e["status"] == "transition"
+                    and e["hypothesis_id"] == hypothesis_id):
+                boundary = i
+        return any(
+            i > boundary
+            and e["status"] == "completed"
+            and e["hypothesis_id"] == hypothesis_id
+            and e["stage"] == stage
+            for i, e in enumerate(entries)
+        )
+
     def record_transition(self, hypothesis_id: str, to_status: str,
                           doc_hash: str) -> dict:
         """登记一次状态迁移（锁内验证合法性 + 阶段 run 佐证）。
@@ -164,11 +186,16 @@ class TrialLedger:
             except Exception as e:
                 raise LedgerError(str(e)) from e
             need_stage = STATUS_NEEDS_COMPLETED_RUN.get(to_status)
-            if need_stage and not led.completed_run_exists(hypothesis_id,
-                                                           need_stage):
+            # s5→s3 是“带新风险配置回到 S4 待重跑”的控制回退，不是再次
+            # 宣称 S3 刚通过；其后的 s3→s4 才必须看到回退之后的新 S4 run。
+            is_control_reset = current == "s5" and to_status == "s3"
+            if (need_stage and not is_control_reset
+                    and not led.completed_run_since_current_state(
+                        hypothesis_id, need_stage)):
                 raise LedgerError(
                     f"迁移 {hypothesis_id} → {to_status!r} 需要该 hypothesis "
-                    f"在 {need_stage} 阶段的 completed run 佐证——先跑出产物"
+                    f"在当前状态建立后完成 {need_stage} completed run "
+                    "佐证——先跑出产物"
                     "（铁律 3：结论必须是产物）")
 
         return self.append_checked(
@@ -195,6 +222,11 @@ class TrialLedger:
                 raise LedgerError(
                     f"{hypothesis_id} 的 holdout 已于 {prior.get('ts')} 解锁"
                     "——每个 hypothesis 只能解锁一次（§8.3 / §11 禁令 10）")
+            status = led.pipeline_status(hypothesis_id)
+            if status != "s4":
+                raise LedgerError(
+                    f"{hypothesis_id} 当前状态 {status or 'backlog'!r}，"
+                    "只有 S4 已通过（status='s4'）后才能解锁 holdout")
         return self.append_checked(
             {"trial_id": f"holdout:{hypothesis_id}",
              "hypothesis_id": hypothesis_id, "stage": "S5",

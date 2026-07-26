@@ -15,7 +15,8 @@ from engine.stats.dsr import (StatsError, deflated_sharpe_ratio,
                               probabilistic_sharpe_ratio, sharpe_moments,
                               trials_sr_variance)
 from engine.stats.holdout import (HoldoutError, declare_holdout,
-                                  locked_overlap, locked_partitions_for)
+                                  effective_holdout_blocks, locked_overlap,
+                                  locked_partitions_for)
 from engine.stats.s2 import (S2Error, bootstrap_ci_mean, effect_direction_ok,
                              permutation_pvalue, stratified_stats)
 from engine.stats.walkforward import (WalkForwardError, assign, make_folds,
@@ -166,6 +167,22 @@ def test_holdout_declare_and_lock_semantics():
     assert locked_partitions_for(manifest["files"], "EURUSD",
                                  date(2026, 1, 1)) == [
         "curated/ticks/EURUSD/2026/01.parquet"]
+
+
+def test_holdout_missing_or_stale_declaration_fails_closed():
+    old = "curated/ticks/XAUUSD/2025/07.parquet"
+    latest = "curated/ticks/XAUUSD/2026/07.parquet"
+    manifest = {"files": {old: {}, latest: {}}}
+    blocks = effective_holdout_blocks(manifest)
+    assert blocks["XAUUSD"]["implicit"] is True
+    assert locked_overlap(manifest, [latest]) == {latest}
+
+    # 声明之后新增的月份即使没写进旧快照，也必须按边界动态进入锁定集。
+    declare_holdout(manifest, "XAUUSD", date(2025, 8, 1),
+                    declared_on=date(2026, 7, 26))
+    manifest["holdout"]["XAUUSD"]["locked_partitions"] = []
+    assert locked_overlap(manifest, [latest]) == {latest}
+    assert locked_overlap(manifest, [old]) == set()
 
 
 # ---------- S2 工具包 ----------

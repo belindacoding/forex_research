@@ -70,6 +70,13 @@ def test_prereg_fields_required(tmp_path):
         validate_hypothesis(p)
 
 
+def test_prereg_fields_cannot_be_blank(tmp_path):
+    text = _filled_market_edge().replace("- 样本量下限：500", "- 样本量下限：")
+    p = _write(tmp_path, "H-201", text)
+    with pytest.raises(HypothesisError, match="未填写.*样本量下限"):
+        validate_hypothesis(p)
+
+
 def test_id_filename_mismatch_and_bad_status(tmp_path):
     p = _write(tmp_path, "H-999", _filled_market_edge("H-201"))
     with pytest.raises(HypothesisError, match="不符"):

@@ -16,8 +16,8 @@ OS 级只读沙箱属后续加固，不在本层承诺内。三层合起来：�
 
 stdin 载荷（single JSON line + 后续二进制帧）：
     header: {"config": {...RunConfig...}, "repo_root": "...",
-             "n_ticks": N, "macro_names": [...]}
-    然后依次是 zstd-IPC 帧：ticks 表（ts_utc_ms/bid/ask），每个宏观 frame。
+             "macro_names": [...], "tick_frames_until_eof": true}
+    然后依次是宏观 zstd-IPC 帧，再是零到多个逐分区 tick IPC 帧，直到 EOF。
     帧格式：8 字节大端长度 + 内容。
 """
 
@@ -62,6 +62,19 @@ def _read_frame(stream) -> bytes:
     return buf
 
 
+def _read_frame_or_eof(stream) -> bytes | None:
+    head = stream.read(8)
+    if not head:
+        return None
+    if len(head) != 8:
+        raise EOFError("帧头不完整")
+    (n,) = struct.unpack(">Q", head)
+    buf = stream.read(n)
+    if len(buf) != n:
+        raise EOFError("帧体不完整")
+    return buf
+
+
 def write_frame(stream, payload: bytes) -> None:
     stream.write(struct.pack(">Q", len(payload)))
     stream.write(payload)
@@ -76,7 +89,6 @@ def main() -> int:
 
     import polars as pl
 
-    ticks_df = pl.read_ipc(io.BytesIO(_read_frame(stdin)))
     macro_frames = {name: pl.read_ipc(io.BytesIO(_read_frame(stdin)))
                     for name in header["macro_names"]}
 
@@ -92,8 +104,19 @@ def main() -> int:
     factory = resolve_factory(cfg.strategy_name, repo_root=repo_root)
     engine = _build_engine(repo_root, cfg, feature_frames=macro_frames)
     strategy = factory(copy.deepcopy(cfg.strategy_params))
-    ticks = [Tick(t, b, a) for t, b, a in ticks_df.iter_rows()]
-    result = engine.run(ticks, strategy)
+
+    def ticks():
+        # 宏观帧之后直到 EOF 都是逐分区 tick IPC。每次只驻留一帧，
+        # Tick 对象随引擎消费即释放，不构造全窗口 Python 对象列表。
+        while True:
+            raw = _read_frame_or_eof(stdin)
+            if raw is None:
+                return
+            frame = pl.read_ipc(io.BytesIO(raw))
+            for t, b, a in frame.iter_rows():
+                yield Tick(t, b, a)
+
+    result = engine.run(ticks(), strategy)
 
     decisions = [
         {"ts_utc_ms": d.ts_utc_ms, "seq": d.seq, "action": d.action,

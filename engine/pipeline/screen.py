@@ -16,24 +16,23 @@
 
 from __future__ import annotations
 
-import io
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
 import polars as pl
-from blake3 import blake3
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from engine.backtest.run import (RunRejected, canonical_json_bytes,
                                  config_hash, resolve_factory, start_run,
-                                 validate_params_tree, _load_macro_bound)
+                                 validate_params_tree, _load_macro_bound,
+                                 _iter_tick_frames_bound)
 from engine.backtest.strategy import Bar
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import write_evidence
 
-SCREEN_VERSION = "screen-1.0.0"
+SCREEN_VERSION = "screen-1.1.0"  # vector evidence 绑定 manifest + partitions
 
 
 class ScreenConfig(BaseModel):
@@ -74,24 +73,6 @@ class ScreenConfig(BaseModel):
         return json.loads(self.model_dump_json())
 
 
-def _iter_tick_frames_bound(repo_root: Path,
-                            partitions: list[str]) -> Iterator[tuple[str, pl.DataFrame]]:
-    """manifest 绑定的逐分区 tick DataFrame（哈希与解析作用于同一份字节，
-    与 _load_ticks_bound 同一 TOCTOU 纪律；chunk 语义：一次一个月）。"""
-    manifest_path = repo_root / "data" / "manifest.json"
-    if not manifest_path.exists():
-        raise RunRejected("data/manifest.json 不存在——数据未登记不得分析")
-    manifest = json.loads(manifest_path.read_text())
-    for part in sorted(partitions):
-        entry = manifest["files"].get(part)
-        if entry is None:
-            raise RunRejected(f"分区 {part!r} 未在 manifest 登记")
-        raw = (repo_root / "data" / part).read_bytes()
-        if blake3(raw).hexdigest() != entry["blake3"]:
-            raise RunRejected(f"分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
-        yield part, pl.read_parquet(io.BytesIO(raw))
-
-
 @dataclass
 class ScreenContext:
     """分析代码的全部数据入口（没有 raw 全量数据的其他通道）。"""
@@ -111,6 +92,14 @@ def run_screen(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     """S2 screen 的标准入口（闸门/登记/产物协议与回测同构）。返回 run_id。"""
     if not isinstance(config, ScreenConfig):
         raise RunRejected("config 必须是 ScreenConfig（pydantic）实例")
+    from engine.pipeline.gates import GateRejected, authorize_data_access
+    try:
+        authorize_data_access(
+            repo_root=repo_root, stage="S2",
+            partitions=list(partitions) + list(config.features.values()),
+            hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     macro_frames, macro_parts = _load_macro_bound(repo_root, config.features)
     # data_manifest_hash 取 manifest 本体
     manifest_path = repo_root / "data" / "manifest.json"
@@ -177,6 +166,13 @@ def run_vector_screen(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     from engine.registry import load_symbol
 
     spec = load_symbol(repo_root / "symbols" / f"{config.symbol}.yaml")
+    from engine.pipeline.gates import GateRejected, authorize_data_access
+    try:
+        authorize_data_access(
+            repo_root=repo_root, stage="S3", partitions=list(partitions),
+            hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     fn = resolve_factory(config.screen_name, repo_root=repo_root)
     bars = build_bars(_iter_tick_frames_bound(repo_root, partitions),
                       config.timeframe_ms)
@@ -196,11 +192,14 @@ def run_vector_screen(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     for o in filled:
         reasons[o.exit_reason] = reasons.get(o.exit_reason, 0) + 1
     net_mean = (sum(pnl) / len(pnl)) if pnl else None
+    manifest = json.loads(
+        (Path(repo_root) / "data" / "manifest.json").read_text())
     payload = {
         "vectorized_version": VECTORIZED_VERSION,
         "screen_version": SCREEN_VERSION,
         "config_hash": config_hash(config.canonical()),
-        "partitions": sorted(partitions),
+        "data_manifest_hash": manifest["manifest_hash"],
+        "partitions_read": sorted(partitions),
         "n_bars": len(bars), "n_signals": len(signals),
         "n_filled": len(filled), "exit_reasons": reasons,
         "pnl_ticks_total": sum(pnl), "pnl_ticks_mean": net_mean,

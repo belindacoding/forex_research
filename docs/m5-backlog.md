@@ -6,8 +6,8 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
 缺一不得视为 M5 完成。
 
 > **M5 引擎侧交付对照（2026-07-26，engine-maintainer）**：勾选 = 已实现
-> 并配拒绝路径测试；标 ◐ 的一项为**请求立据延后**，理由随条目注明，
-> 等人工裁定。§10 M5 的端到端验收（H-009/H-010/H-001 三个 run_id）
+> 并配拒绝路径测试；末项已于严重问题审查后**裁定延后到 M6 parity
+> 前后**，理由随条目注明。§10 M5 的端到端验收（H-009/H-010/H-001 三个 run_id）
 > 属 strategy-agent 会话，引擎侧冻结后另行执行。
 
 ## 1. S1–S8 状态机闸门（规格 §4/§10 M5 交付的核心）
@@ -36,7 +36,7 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
 - [x] 策略只能经 runner 执行：runner 从 raw（含 `available_at` 过滤的
       宏观数据）统一重建特征——策略代码没有 raw 全量数据入口
       ——`engine/pipeline/runner.py`；宏观特征经 RunConfig.features
-      （manifest 绑定分区）→ 引擎 as-of 注入 `ctx.features`（eng-1.5.0）；
+      （manifest 绑定分区）→ 引擎 as-of 注入 `ctx.features`（eng-1.5.1）；
       静态契约另禁 read_*/scan_*/open（docs/strategy-authoring-contract.md）
 - [x] `crucible run --stage S4` 自动前置 paranoid 检查，不通过拒绝运行
       ——`run_stage`；绕开 runner 直接 run_backtest 也被 S4 闸门拒
@@ -50,13 +50,15 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
       截断重建（§7.4）——`paranoid_subprocess_check` 对 tick 按 ts、
       宏观按 available_at 双截断
 
-## 3. Ledger 外部锚（掉电级/管理员级防篡改）
+## 3. Ledger 仓库外锚（CI 已见历史的回滚检测）
 
 - [x] CI 每次 push 校验 trials.jsonl 哈希链并把 head 存入 CI 侧
       （actions/cache，仓库文件之外），本地 head 与 CI 锚不一致即告警
       ——tools/ledger_anchor.py（前缀行 blake3 对账：截断/回滚/等长
       重写均检出，tests/test_ledger_anchor.py）+ .github/workflows/ci.yml
-      （restore → 对账 → 仅成功时保存推进锚）
+      （restore → 对账 → 仅成功时保存推进锚）。cache 缺失默认失败，
+      只能经 workflow_dispatch 显式 bootstrap；不再把 cache 误称为
+      能阻止管理员主动灾难恢复的不可删除信任根
 
 ## 4. 其余登记在案的加固（优先级次于上三项）
 
@@ -76,8 +78,11 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
       位置，不匹配则重抽块（计数进 report），结构不相容仍 fail-closed
       报错不静默（tests/test_montecarlo_slotlen.py：25h 布拉格日剖面
       落 2026-10-25 的 25h 槽、24h 槽重抽、纯 25h 池对普通周窗口报错）
-- [◐] 大规模运行的内存/性能：tick 流按 chunk 进引擎；numba 热路径（§9）
-      ——**请求立据延后至 M6 前后**，理由：(1) 内存面已有界（逐分区
+- [ ] **已裁定延后至 M6 parity 前后**：大规模运行的内存/性能——tick
+      流按 chunk 进引擎；numba 热路径（§9）。M5 严重问题修复同时把
+      mandatory paranoid 的父子进程通道改为逐分区 IPC，消除了该路径的
+      整月 Tick 列表与大 bytes 双重物化；主回测未改变冻结成交语义。
+      延后理由：(1) 内存面已有界（逐分区
       流式加载，一次只驻留一个月，M3 已落地）；未做的是「每 tick 一
       Python 对象」的消除与 numba 化，二者都要求重写 BarBuilder/
       TickExecutor 主循环——这正是 M3 合成已知答案测试 + M4 四轮审查

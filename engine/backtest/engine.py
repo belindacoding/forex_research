@@ -34,7 +34,9 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.5.0"   # 1.5.0: M5——swap 计提行（纯计提也落行，
+ENGINE_VERSION = "eng-1.5.1"   # 1.5.1: point-in-time 宏观状态按最新
+                                # event_time 选取，旧事件晚到修订不得覆盖
+                                # 1.5.0: M5——swap 计提行（纯计提也落行，
                                 # 粒度承诺收紧）、account_events 逐 tick
                                 # 粒度选项（config 声明）、宏观特征 as-of
                                 # 注入 ctx.features（available_at ≤ bar_ts，

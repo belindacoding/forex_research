@@ -80,13 +80,34 @@ def test_record_transition_legality_and_run_evidence(tmp_path):
     assert led.pipeline_status("H-101") == "s2"
 
 
+def test_s5_reset_invalidates_old_stage_runs(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    led.record_transition("H-101", "s1", "h")
+    for stage, status in (("S2", "s2"), ("S3", "s3"), ("S4", "s4"),
+                          ("S5", "s5")):
+        led.append({"trial_id": f"T-{stage}", "hypothesis_id": "H-101",
+                    "stage": stage, "config_hash": "c",
+                    "status": "completed", "run_id": f"r-{stage}"})
+        led.record_transition("H-101", status, "h")
+
+    led.record_transition("H-101", "s3", "new-risk")
+    with pytest.raises(LedgerError, match="S4 completed run"):
+        led.record_transition("H-101", "s4", "new-risk")
+    led.append({"trial_id": "T-S4-new", "hypothesis_id": "H-101",
+                "stage": "S4", "config_hash": "new",
+                "status": "completed", "run_id": "r-S4-new"})
+    led.record_transition("H-101", "s4", "new-risk")
+
+
 def test_holdout_unlock_once_rejected_at_ledger_layer(tmp_path):
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-101", "s4")
     row = led.unlock_holdout("H-101")
     assert row["status"] == "holdout_unlocked"
     assert led.has_holdout_unlock("H-101")
     with pytest.raises(LedgerError, match="只能解锁一次"):
         led.unlock_holdout("H-101")            # 重复解锁在 ledger 层拒绝
+    seed_status(led, "H-102", "s4")
     led.unlock_holdout("H-102")                # 其他 hypothesis 不受影响
     # 链上可审计：两条 holdout 行
     assert sum(1 for e in led.entries()

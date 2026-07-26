@@ -1,6 +1,6 @@
 """M5 测试共用夹具：tmp git 仓库、流水线状态播种、证据播种、最小产物。
 
-新契约（run-1.4.0）下 start_run 需要：hypothesis 的 ledger 权威状态
+新契约（run-1.5.0）下 start_run 需要：hypothesis 的 ledger 权威状态
 允许该 stage + 阶段前置证据。测试经**引擎正规 API**播种这些前置
 （record_transition 走不了跳级——用直接 append 造既成事实是 ledger
 runtime 角色内的合法动作，等价于历史上按序完成过各阶段）。
@@ -8,11 +8,18 @@ runtime 角色内的合法动作，等价于历史上按序完成过各阶段）
 
 from __future__ import annotations
 
+import json
 import subprocess
+from datetime import date
 from pathlib import Path
 
+from blake3 import blake3
+
+from engine.backtest.run import (canonical_json_bytes, config_hash,
+                                 env_manifest, git_state, make_run_id)
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import write_evidence
+from engine.stats.holdout import declare_holdout
 
 
 def git_repo(tmp_path: Path, name: str = "repo") -> Path:
@@ -45,23 +52,58 @@ def seed_status(led: TrialLedger, hypothesis_id: str, status: str) -> None:
 
 
 def seed_vector_evidence(led: TrialLedger, runs_dir: Path, trial_id: str,
-                         hypothesis_id: str) -> Path:
+                         hypothesis_id: str, *,
+                         data_manifest_hash: str = "dm",
+                         partitions_read: tuple[str, ...] | list[str] = ("p1",),
+                         positive: bool = True) -> Path:
     return write_evidence(
         runs_dir=runs_dir, ledger=led, trial_id=trial_id,
         hypothesis_id=hypothesis_id, stage="S3", kind="vector_screen",
-        payload={"n_signals": 1, "net_expectation_positive": True,
-                 "vectorized_version": "vec-test"})
+        payload={"n_signals": 1, "net_expectation_positive": positive,
+                 "vectorized_version": "vec-test",
+                 "data_manifest_hash": data_manifest_hash,
+                 "partitions_read": list(partitions_read)})
 
 
 def seed_paranoid_evidence(led: TrialLedger, runs_dir: Path, trial_id: str,
                            hypothesis_id: str, git_sha: str,
-                           run_config_hash: str, passed: bool = True) -> Path:
+                           run_config_hash: str, passed: bool = True, *,
+                           data_manifest_hash: str = "dm",
+                           partitions_read: tuple[str, ...] | list[str] = ("p1",),
+                           run_seed_key: str = "not-this-run") -> Path:
     return write_evidence(
         runs_dir=runs_dir, ledger=led, trial_id=trial_id,
         hypothesis_id=hypothesis_id, stage="S4", kind="paranoid",
         payload={"passed": passed, "git_sha": git_sha,
                  "run_config_hash": run_config_hash, "n_probes": 4,
-                 "deterministic": True, "violations": []})
+                 "deterministic": True, "violations": [],
+                 "data_manifest_hash": data_manifest_hash,
+                 "partitions_read": list(partitions_read),
+                 "run_seed_key": run_seed_key})
+
+
+def expected_run_id(repo: Path, config: dict, data_manifest_hash: str,
+                    partitions: list[str], stage: str,
+                    seeds: dict | None = None) -> str:
+    """按生产 run 协议推导测试所需的证据绑定身份。"""
+    seeds = seeds or {}
+    env_hash = blake3(canonical_json_bytes(env_manifest(repo))).hexdigest()
+    return make_run_id(config_hash(config), data_manifest_hash,
+                       git_state(repo), env_hash, seeds, partitions, stage)
+
+
+def declare_sample_in_scope(repo: Path, symbol: str = "XAUUSD",
+                            locked_from: date = date(2025, 1, 1)) -> None:
+    """为临时测试数据显式声明样本内/holdout 边界。
+
+    测试样本均早于默认边界；生产闸门对缺声明的 symbol 会保守锁住最近
+    12 个月，因此夹具必须像真实数据摄取流程一样明确声明。
+    """
+    path = repo / "data" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    declare_holdout(manifest, symbol, locked_from, date.today())
+    path.write_text(json.dumps(manifest, ensure_ascii=False, sort_keys=True,
+                               indent=2) + "\n")
 
 
 def head_sha(repo: Path) -> str:

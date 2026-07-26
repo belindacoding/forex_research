@@ -20,7 +20,8 @@ from engine.ledger import TrialLedger
 from engine.pipeline.runner import (ParanoidFailed, run_paranoid_and_record,
                                     run_stage)
 
-from helpers_m5 import commit_all, git_repo, seed_status
+from helpers_m5 import (commit_all, declare_sample_in_scope, git_repo,
+                        seed_status)
 
 REPO = Path(__file__).resolve().parents[1]
 T0 = int(datetime(2024, 1, 16, 14, 0, tzinfo=UTC).timestamp() * 1000)
@@ -51,6 +52,7 @@ def _repo_with_data(tmp_path, n_minutes=8):
     update_manifest({part: fpath, mpart: repo / "data" / mpart},
                     path=repo / "data" / "manifest.json",
                     base_dir=repo / "data")
+    declare_sample_in_scope(repo)
     commit_all(repo, "data")
     return repo, part, mpart
 
@@ -163,6 +165,33 @@ def test_paranoid_worker_cannot_read_data_dir(tmp_path, monkeypatch):
             repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
             trial_id="T-p", hypothesis_id="H-001", cfg=_cfg(name),
             partitions=[part], seeds={})
+
+
+def test_paranoid_checks_holdout_before_loading_data(tmp_path, monkeypatch):
+    repo, part, mpart = _repo_with_data(tmp_path)
+    name = _install(repo, _CLEAN_STRAT, f"strat_lock_{tmp_path.name[-6:]}")
+    _patch_env(monkeypatch, repo)
+    manifest_path = repo / "data" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["holdout"]["XAUUSD"]["locked_from_ts_utc_ms"] = 0
+    manifest_path.write_text(json.dumps(manifest))
+
+    touched = False
+
+    def must_not_read(*args, **kwargs):
+        nonlocal touched
+        touched = True
+        raise AssertionError("holdout 授权前读取了 macro")
+
+    monkeypatch.setattr("engine.pipeline.runner._load_macro_bound",
+                        must_not_read)
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    with pytest.raises(RunRejected, match="holdout 锁定集"):
+        run_paranoid_and_record(
+            repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+            trial_id="T-p", hypothesis_id="H-001", cfg=_cfg(name, mpart),
+            partitions=[part], seeds={})
+    assert not touched
 
 
 def test_paranoid_detects_cross_process_nondeterminism(tmp_path, monkeypatch):

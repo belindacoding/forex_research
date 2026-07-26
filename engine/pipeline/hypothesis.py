@@ -18,7 +18,7 @@ import yaml
 
 from engine.pipeline.state import STATUSES
 
-HYPOTHESIS_SCHEMA_VERSION = "hyp-1.0.0"
+HYPOTHESIS_SCHEMA_VERSION = "hyp-1.1.0"  # 预注册六字段必须有非占位值
 
 KINDS = ("market_edge", "execution_diagnostic", "risk_control")
 
@@ -144,8 +144,18 @@ def validate_hypothesis(path: Path, repo_root: Path | None = None) -> Hypothesis
         # 预注册判定标准必须包含六个预注册条目
         prereg = hyp.sections.get("预注册判定标准", "")
         for f_name in _PREREG_FIELDS:
-            if f_name not in prereg:
+            matched_value = None
+            for line in prereg.splitlines():
+                if f_name not in line:
+                    continue
+                m = re.search(r"[：:]\s*(.*?)\s*$", line)
+                if m:
+                    matched_value = m.group(1)
+                    break
+            if matched_value is None:
                 problems.append(f"预注册判定标准缺少条目: {f_name}")
+            elif not _section_filled(matched_value):
+                problems.append(f"预注册判定标准条目未填写: {f_name}")
         breaks = front.get("applicable_breaks")
         if not isinstance(breaks, list) or not breaks:
             problems.append("applicable_breaks 必须是非空列表"

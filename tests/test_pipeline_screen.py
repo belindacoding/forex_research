@@ -13,7 +13,8 @@ from engine.data.store import update_manifest, write_parquet_deterministic
 from engine.ledger import TrialLedger
 from engine.pipeline.screen import ScreenConfig, run_screen, run_vector_screen
 
-from helpers_m5 import commit_all, git_repo, seed_status
+from helpers_m5 import (commit_all, declare_sample_in_scope, git_repo,
+                        seed_status)
 
 REPO = Path(__file__).resolve().parents[1]
 T0 = int(datetime(2024, 1, 16, 14, 0, tzinfo=UTC).timestamp() * 1000)
@@ -31,6 +32,7 @@ def _repo_with_data(tmp_path, n_minutes=6):
     update_manifest({part: repo / "data" / part},
                     path=repo / "data" / "manifest.json",
                     base_dir=repo / "data")
+    declare_sample_in_scope(repo)
     commit_all(repo, "data")
     return repo, part
 
@@ -122,6 +124,35 @@ def test_s2_bad_return_type_fails_run(tmp_path, monkeypatch):
     assert led.latest("T-s2")["status"] == "failed"   # 失败不留产物
 
 
+def test_vector_screen_checks_holdout_before_tick_read(tmp_path, monkeypatch):
+    repo, part = _repo_with_data(tmp_path)
+    mod = _install(repo, monkeypatch)
+    manifest_path = repo / "data" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["holdout"]["XAUUSD"]["locked_from_ts_utc_ms"] = 0
+    manifest_path.write_text(json.dumps(manifest))
+
+    touched = False
+
+    def must_not_read(*args, **kwargs):
+        nonlocal touched
+        touched = True
+        raise AssertionError("holdout 授权前读取了 tick")
+
+    monkeypatch.setattr(
+        "engine.pipeline.screen._iter_tick_frames_bound", must_not_read)
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    cfg = ScreenConfig(symbol="XAUUSD", screen_name=f"{mod}:signals")
+    with pytest.raises(RunRejected, match="holdout 锁定集"):
+        run_vector_screen(
+            repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+            trial_id="T-s3", hypothesis_id="H-009", config=cfg,
+            partitions=[part], spread_ticks_pessimistic=5,
+            cost_ticks_roundturn=2, holding_cost_ticks_per_bar=0.0,
+            max_hold_bars=3)
+    assert not touched
+
+
 def test_vector_screen_evidence_unblocks_s3_gate(tmp_path, monkeypatch):
     """S3 闸门端到端：先 vector-screen 产证据，再 start_run(S3) 过闸。"""
     from engine.backtest.run import start_run
@@ -139,10 +170,12 @@ def test_vector_screen_evidence_unblocks_s3_gate(tmp_path, monkeypatch):
     assert payload["n_signals"] >= 1
     assert "net_expectation_positive" in payload
     run_cfg = {"strategy": "x"}
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
     led.append({"trial_id": "T-s3", "hypothesis_id": "H-009", "stage": "S3",
                 "config_hash": config_hash(run_cfg), "status": "registered"})
     ctx = start_run(repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
                     trial_id="T-s3", hypothesis_id="H-009", stage="S3",
-                    config=run_cfg, data_manifest_hash="dm",
+                    config=run_cfg,
+                    data_manifest_hash=manifest["manifest_hash"],
                     partitions_read=[part], seeds={})
     ctx.__exit__(RuntimeError, RuntimeError("abort"), None)

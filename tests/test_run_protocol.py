@@ -60,6 +60,23 @@ def test_seeds_actually_applied():
         apply_seeds({"torch": 1}, "00000000000000aa")
 
 
+def test_macro_point_in_time_ignores_late_revision_of_older_event():
+    import polars as pl
+    from engine.backtest.run import macro_series_from_frames
+    from engine.data.macro import MACRO_SCHEMA
+
+    frame = pl.DataFrame({
+        "event_time": [100, 200, 100, 200],
+        "available_at": [10, 20, 30, 40],
+        "ingested_at": [10, 20, 30, 40],
+        "vintage": ["v1", "v1", "v2", "v2"],
+        "value": [1.0, 2.0, 9.0, 3.0],
+    }, schema=MACRO_SCHEMA)
+    available, values = macro_series_from_frames({"x": frame})["x"]
+    assert available.tolist() == [10, 20, 40]
+    assert values.tolist() == [1.0, 2.0, 3.0]
+
+
 # ---------- 夹具 ----------
 
 def _git_repo(tmp_path: Path) -> Path:
@@ -85,7 +102,7 @@ def _register(led: TrialLedger, trial="T-1", cfg=CFG) -> None:
 
 
 def _ledger(tmp_path: Path) -> TrialLedger:
-    """M5 契约同步（run-1.4.0）：S3 run 需要 hypothesis 状态 s2 +
+    """M5 契约同步（run-1.5.0）：S3 run 需要 hypothesis 状态 s2 +
     同 trial 向量化筛选证据（m5-backlog 1）——夹具随契约播种前置。"""
     from helpers_m5 import seed_status, seed_vector_evidence
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
@@ -272,6 +289,8 @@ def _make_repo_with_data(tmp_path):
     write_parquet_deterministic(df, fpath)
     update_manifest({part: fpath}, path=repo / "data" / "manifest.json",
                     base_dir=repo / "data")
+    from helpers_m5 import declare_sample_in_scope
+    declare_sample_in_scope(repo)
     import subprocess
     subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "data"], cwd=repo, check=True,
@@ -322,9 +341,13 @@ def test_run_backtest_end_to_end(tmp_path, monkeypatch):
     repo, part = _make_repo_with_data(tmp_path)
     cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
     # M5 契约同步：S3 前置（状态 s2 + 向量化证据）
     seed_status(led, "H-001", "s2")
-    seed_vector_evidence(led, tmp_path / "runs", "T-9", "H-001")
+    seed_vector_evidence(
+        led, tmp_path / "runs", "T-9", "H-001",
+        data_manifest_hash=manifest["manifest_hash"],
+        partitions_read=[part])
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
@@ -340,7 +363,6 @@ def test_run_backtest_end_to_end(tmp_path, monkeypatch):
     meta = json.loads((final / "meta.json").read_text())
     assert meta["partitions_read"] == [part]
     # data_manifest_hash 来自 manifest 本体，不是调用方口头值
-    manifest = json.loads((repo / "data" / "manifest.json").read_text())
     assert meta["data_manifest_hash"] == manifest["manifest_hash"]
     assert led.latest("T-9")["status"] == "completed"
 
@@ -353,8 +375,12 @@ def test_run_backtest_rejects_tampered_partition(tmp_path, monkeypatch):
     repo, part = _make_repo_with_data(tmp_path)
     cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
     seed_status(led, "H-001", "s2")                    # M5 契约同步
-    seed_vector_evidence(led, tmp_path / "runs", "T-9", "H-001")
+    seed_vector_evidence(
+        led, tmp_path / "runs", "T-9", "H-001",
+        data_manifest_hash=manifest["manifest_hash"],
+        partitions_read=[part])
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
@@ -512,8 +538,12 @@ def test_cli_run_and_replay_with_in_repo_ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("CRUCIBLE_REPO_ROOT", str(repo))
 
     led = TrialLedger(repo / "ledger" / "trials.jsonl")   # 仓库内 ledger
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
     seed_status(led, "H-001", "s2")                       # M5 契约同步
-    seed_vector_evidence(led, repo / "runs", "T-cli", "H-001")
+    seed_vector_evidence(
+        led, repo / "runs", "T-cli", "H-001",
+        data_manifest_hash=manifest["manifest_hash"],
+        partitions_read=[part])
     led.append({"trial_id": "T-cli", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})

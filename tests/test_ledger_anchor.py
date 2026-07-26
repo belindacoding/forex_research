@@ -29,7 +29,7 @@ def test_first_anchor_then_append_only_ok(tmp_path):
     lpath = tmp_path / "trials.jsonl"
     led = _seed(lpath)
     anchor = tmp_path / "anchor.json"
-    r1 = _run("--ledger", str(lpath), "--anchor", str(anchor))
+    r1 = _run("--ledger", str(lpath), "--anchor", str(anchor), "--bootstrap")
     assert r1.returncode == 0 and "首次建锚" in r1.stdout
     a = json.loads(anchor.read_text())
     assert a["n_entries"] == 3
@@ -45,7 +45,8 @@ def test_truncation_and_rewrite_detected(tmp_path):
     lpath = tmp_path / "trials.jsonl"
     led = _seed(lpath, n=4)
     anchor = tmp_path / "anchor.json"
-    assert _run("--ledger", str(lpath), "--anchor", str(anchor)).returncode == 0
+    assert _run("--ledger", str(lpath), "--anchor", str(anchor),
+                "--bootstrap").returncode == 0
 
     # 整套伪造：截短两行并重建自洽链 + head——本地校验过得了，锚过不了
     entries = led.entries()[:2]
@@ -102,9 +103,25 @@ def test_illegal_transition_row_caught_in_ci_verify(tmp_path):
 def test_duplicate_holdout_rows_caught_in_ci_verify(tmp_path):
     lpath = tmp_path / "trials.jsonl"
     led = TrialLedger(lpath)
+    led.record_transition("H-007", "s1", "-")
+    for stage, status in (("S2", "s2"), ("S3", "s3"), ("S4", "s4")):
+        led.append({"trial_id": f"T-{stage}", "hypothesis_id": "H-007",
+                    "stage": stage, "config_hash": "-",
+                    "status": "completed", "run_id": f"r-{stage}"})
+        led.record_transition("H-007", status, "-")
     for _ in range(2):
         led.append({"trial_id": "holdout:H-007", "hypothesis_id": "H-007",
                     "stage": "S5", "config_hash": "-",
                     "status": "holdout_unlocked"})
     r = _run("--ledger", str(lpath), "--verify-only")
     assert r.returncode == 1 and "重复 holdout 解锁" in r.stdout
+
+
+def test_missing_anchor_requires_explicit_bootstrap(tmp_path):
+    lpath = tmp_path / "trials.jsonl"
+    _seed(lpath)
+    anchor = tmp_path / "anchor.json"
+    r = _run("--ledger", str(lpath), "--anchor", str(anchor))
+    assert r.returncode == 1
+    assert "bootstrap" in r.stdout
+    assert not anchor.exists()
