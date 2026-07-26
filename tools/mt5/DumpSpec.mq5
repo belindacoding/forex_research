@@ -19,9 +19,16 @@ void W(const int fh, const string k, const string v)
 
 void OnStart()
   {
+   // 等待终端连上 trade server（最多 90s）——离线缓存的 tick_value 等
+   // 派生字段会是 0/陈旧值；连不上也继续 dump，但 connected 字段会说明
+   int waited = 0;
+   while(!TerminalInfoInteger(TERMINAL_CONNECTED) && waited < 90)
+     { Sleep(1000); waited++; }
+
    if(!SymbolSelect(SYM, true))
      { PrintFormat("crucible-spec-fail select err=%d", GetLastError());
        TerminalClose(1); return; }
+   Sleep(3000);   // 给 symbol 规格同步留时间
 
    int fh = FileOpen("crucible_spec.txt", FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(fh == INVALID_HANDLE)
@@ -29,6 +36,7 @@ void OnStart()
        TerminalClose(2); return; }
 
    // —— 账户上下文（判断这份规格来自哪个 server/账户）——
+   W(fh, "connected", IntegerToString((int)TerminalInfoInteger(TERMINAL_CONNECTED)));
    W(fh, "account_server", AccountInfoString(ACCOUNT_SERVER));
    W(fh, "account_login", IntegerToString((int)AccountInfoInteger(ACCOUNT_LOGIN)));
    W(fh, "account_company", AccountInfoString(ACCOUNT_COMPANY));

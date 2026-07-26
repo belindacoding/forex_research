@@ -20,17 +20,11 @@ def test_xauusd_yaml_validates():
 
 def test_xauusd_unverified_report():
     spec = load_symbol(ROOT / "symbols/XAUUSD.yaml")
-    # 待核实清单必须如实反映 null 字段（M0 允许 null，但不允许被静默吞掉）
-    assert set(spec.unverified_fields()) == {
-        "max_lot",
-        "stops_level_points",
-        "freeze_level_points",
-        "swap.long",
-        "swap.short",
-        "swap.triple_day",
-    }
-    # comex_settle 已于 2026-07-25 对照 CME SER-9637 核实（commit 1d269df），
-    # 不再在未核实清单中；六个合约规格字段仍待 FTMO MT5 specification
+    # 待核实清单必须如实反映 null 字段（M0 允许 null，但不允许被静默吞掉）。
+    # 2026-07-25 全部核实完毕：合约规格六项来自 FTMO MT5 specification
+    # （FTMO-Server3 #531377902，DumpSpec 导出）；comex_settle 对照 CME
+    # SER-9637。此后新增 null 字段应使本断言失败并被如实列出。
+    assert spec.unverified_fields() == []
     assert spec.unverified_events() == []
 
 
