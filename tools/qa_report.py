@@ -57,7 +57,8 @@ def main() -> int:
         print(f"\nJSON 报告: {args.json}")
 
     print(f"\n{'✓ 无硬性问题' if problems_total == 0 else f'⚠ {problems_total} 个硬性问题'}"
-          f"（缺口明细见上；维护窗口 21–23 UTC 的缺口已按宽容带排除，M2 时钟层交付后收紧）")
+          f"（缺口明细见上；开放判定来自 engine.clock 正式日历——周末/维护窗口/"
+          f"美国假日随 DST 漂移，缺口按闭市外的流动分钟数折算）")
     return 0
 
 

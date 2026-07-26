@@ -4,6 +4,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      bootstrap_ledger_anchor:
+        description: "仅首次/人工审计后的灾难恢复：允许重建缺失的 ledger 锚"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  # main 的锚推进必须串行；PR 只跑 check，不接触信任根。
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && 'main-ledger' || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -12,8 +24,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
+      - name: FTMO ruleset verified_on 时效检查（>90 天 annotation 告警）
+        # schema 错误 / verified_on 在未来 → job 失败；仅超期 → ::warning
+        # annotation（不失败，与 §7.8「CI 警告」口径一致）。不加 || 兜底：
+        # 脚本缺失或崩溃必须让 job 红，不得吞成成功（M4 二审 2026-07-26）。
+        # 并入 check job 而非独立 job：两个 job 共用 setup-uv 缓存会触发
+        # 并发保存竞态（三审）。必须在 make check **之前**：make check 也跑
+        # check_rulesets（无 --github），schema 错误会先失败、annotation
+        # 永远不执行（M4 四审 2026-07-26）
+        run: uv run python tools/check_rulesets.py rulesets/ --github
       - run: make check
-
+      - name: 恢复 ledger 外部锚（CI 侧 cache，仓库文件之外）
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-ledger-anchor
+          key: ledger-anchor-${{ github.run_id }}
+          restore-keys: |
+            ledger-anchor-
+      - name: Ledger 外部锚对账（锚缺失默认 fail-closed）
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          LEDGER_BOOTSTRAP_ARG: ${{ inputs.bootstrap_ledger_anchor == true && '--bootstrap' || '' }}
+        run: uv run python tools/ledger_anchor.py --anchor .ci-ledger-anchor/anchor.json --github $LEDGER_BOOTSTRAP_ARG
+      - name: 保存推进后的锚（仅对账通过时——失败不得污染锚）
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-ledger-anchor
+          key: ledger-anchor-${{ github.run_id }}
   protected-paths:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -25,7 +64,7 @@ jobs:
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
           CHANGED=$(git diff --name-only "$BASE"...HEAD)
-          PROTECTED='^(engine/|data/|symbols/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
+          PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
           HITS=$(echo "$CHANGED" | grep -E "$PROTECTED" || true)
           if [ -n "$HITS" ]; then
             {
@@ -40,18 +79,4 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "本 PR 未触及受保护路径。" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-  ruleset-freshness:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: FTMO ruleset verified_on 时效检查（>90 天告警）
-        run: |
-          # M4 交付 rulesets/ 目录后此检查生效；当前为占位，找不到文件时跳过
-          if compgen -G "rulesets/*.yaml" > /dev/null 2>&1; then
-            uv run python tools/check_ruleset_freshness.py rulesets/ || echo "::warning::存在超过 90 天未核实的 FTMO ruleset"
-          else
-            echo "rulesets/ 尚未创建（M4 交付），跳过"
           fi

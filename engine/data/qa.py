@@ -1,24 +1,29 @@
-"""curated tick 数据质量检查（M1 验收：缺口、单调性、点差合理性、DST 对齐）。
+"""curated tick 数据质量检查（缺口、单调性、点差合理性、DST 对齐）。
 
-注意：M1 阶段还没有 engine/clock（M2 交付），这里的"市场开放"判定用
-保守近似（UTC 规则），并在报告中注明。M2 之后 QA 切换到正式会话日历。
+M2 起市场开放判定来自 engine.clock 的正式会话日历（symbols/<SYM>.yaml 的
+futures_anchor.maintenance_break 声明维护窗口 + 美国假日日历），替换 M1 的
+UTC 近似规则。周末/维护窗口/假日随美国 DST 漂移由 tz database 处理，
+周末边界的缺口误报由此消除。
 
-近似开放规则（金属 OTC，UTC）：
-- 周六全天关闭
-- 周日 22:00 前关闭
-- 周五 22:00 后关闭
-- 每日 21:00–23:00 视为"维护窗口宽容带"（COMEX 休市 17:00–18:00 ET 随
-  美国 DST 在 21/22:00 UTC 间漂移），此窗口内的缺口不计为异常
+缺口判定：相邻 tick 间隔 > GAP_THRESHOLD_MS 为候选；候选区间内按日历
+计算的"流动分钟数"（开放时间去掉每个收盘前 60 分钟的流动性衰减宽容带，
+见 engine.clock.market_hours.PRECLOSE_BAND_MIN）超过阈值才计为缺口，
+gap_minutes_total 也按流动分钟数累计——闭市时段不再冒充数据缺口。
+
+已知局限：跨月份分区边界的缺口不可见（逐月独立检查，M1 起如此）。
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import cache
 
 import polars as pl
 
-GAP_THRESHOLD_MS = 5 * 60 * 1000  # 开放时段内 >5 分钟无 tick 记为缺口
+from engine.clock import MarketHours, OpenMinuteIndex, load_symbol_clock
+
+GAP_THRESHOLD_MS = 5 * 60 * 1000  # 流动时段内 >5 分钟无 tick 记为缺口
 
 
 @dataclass(frozen=True)
@@ -30,8 +35,8 @@ class MonthQA:
     monotonic: bool
     coverage_pct: float          # 开放分钟中有 tick 的比例
     n_gaps: int
-    gap_minutes_total: float
-    gaps: list[tuple[str, str]]  # (start_iso, end_iso)，已过滤维护宽容带
+    gap_minutes_total: float     # 缺口内流动分钟数合计（不含闭市/宽容带时间）
+    gaps: list[tuple[str, str]]  # (start_iso, end_iso)
     spread_p50: float | None
     spread_p99: float | None
     n_negative_spread: int
@@ -40,21 +45,16 @@ class MonthQA:
     quiet_hour_utc: int | None   # tick 最少的整点（应随美国 DST 在 21/22 间切换）
 
 
-def _is_open_approx(ts_ms: int) -> bool:
-    dt = datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
-    wd, h = dt.weekday(), dt.hour
-    if wd == 5:                       # 周六
-        return False
-    if wd == 6 and h < 22:            # 周日开盘前
-        return False
-    if wd == 4 and h >= 22:           # 周五收盘后
-        return False
-    return True
+@cache
+def _market_hours(symbol: str) -> MarketHours:
+    return load_symbol_clock(symbol).market_hours
 
 
-def _in_maintenance_band(ts_ms: int) -> bool:
-    h = datetime.fromtimestamp(ts_ms / 1000, tz=UTC).hour
-    return h in (21, 22)
+def _month_bounds_ms(year: int, month: int) -> tuple[int, int]:
+    t0 = datetime(year, month, 1, tzinfo=UTC)
+    t1 = datetime(year + 1, 1, 1, tzinfo=UTC) if month == 12 \
+        else datetime(year, month + 1, 1, tzinfo=UTC)
+    return int(t0.timestamp() * 1000), int(t1.timestamp() * 1000)
 
 
 def month_qa(df: pl.DataFrame, symbol: str, year: int, month: int,
@@ -63,6 +63,7 @@ def month_qa(df: pl.DataFrame, symbol: str, year: int, month: int,
         return MonthQA(symbol, year, month, 0, True, 0.0, 0, 0.0, [],
                        None, None, 0, None, None, None)
 
+    hours = _market_hours(symbol)
     ts = df["ts_utc_ms"]
     monotonic = bool((ts.diff().drop_nulls() >= 0).all())
 
@@ -70,7 +71,7 @@ def month_qa(df: pl.DataFrame, symbol: str, year: int, month: int,
     n_neg = int((spread < 0).sum())
     mid = ((df["bid"] + df["ask"]) / 2)
 
-    # —— 缺口检测：相邻 tick 间隔 > 阈值，且区间起点处于近似开放时段、不在维护宽容带 ——
+    # —— 缺口检测：候选 = 相邻 tick 间隔 > 阈值；按日历折算流动分钟数 ——
     prev = ts.shift(1)
     gap_df = (
         df.with_columns(prev_ts=prev)
@@ -80,18 +81,21 @@ def month_qa(df: pl.DataFrame, symbol: str, year: int, month: int,
     gaps: list[tuple[str, str]] = []
     gap_ms_total = 0
     for start, end in gap_df.iter_rows():
-        if not _is_open_approx(start) or _in_maintenance_band(start):
+        liquid_ms = hours.liquid_ms_between(start, end)
+        if liquid_ms <= GAP_THRESHOLD_MS:
             continue
         gaps.append((
             datetime.fromtimestamp(start / 1000, tz=UTC).isoformat(),
             datetime.fromtimestamp(end / 1000, tz=UTC).isoformat(),
         ))
-        gap_ms_total += end - start
+        gap_ms_total += liquid_ms
 
     # —— 覆盖率：开放分钟中有 tick 的比例 ——
-    minute = (ts // 60_000).unique()
-    open_minutes_with_ticks = sum(1 for m in minute.to_list() if _is_open_approx(m * 60_000))
-    total_open_minutes = _count_open_minutes(year, month)
+    m0, m1 = _month_bounds_ms(year, month)
+    index = OpenMinuteIndex(hours, m0, m1)
+    minute_starts = ((ts // 60_000) * 60_000).unique()
+    open_minutes_with_ticks = sum(1 for m in minute_starts.to_list() if index.is_open(m))
+    total_open_minutes = hours.open_ms_between(m0, m1) // 60_000
     coverage = open_minutes_with_ticks / total_open_minutes if total_open_minutes else 0.0
 
     # —— 安静小时（维护休市定位，用于 DST 对齐目测）——
@@ -115,18 +119,6 @@ def month_qa(df: pl.DataFrame, symbol: str, year: int, month: int,
         price_max=round(float(mid.max()), 3),
         quiet_hour_utc=quiet,
     )
-
-
-def _count_open_minutes(year: int, month: int) -> int:
-    from calendar import monthrange
-    n_days = monthrange(year, month)[1]
-    total = 0
-    for d in range(1, n_days + 1):
-        for h in range(24):
-            base = int(datetime(year, month, d, h, tzinfo=UTC).timestamp() * 1000)
-            if _is_open_approx(base) and not _in_maintenance_band(base):
-                total += 60
-    return total
 
 
 def qa_to_dict(qa: MonthQA) -> dict:

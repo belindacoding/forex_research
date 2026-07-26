@@ -1,6 +1,8 @@
 # XAUUSD Symbol Registry（PROJECT_SPEC.md §7.1）
-# ⚠️ null 字段 = 待核实。从 FTMO 账户 MT5 的 symbol specification 查得后填入，
-#    不得凭记忆填写。校验器（make check）会列出全部待核实项。
+# 合约规格已于 2026-07-25 从 FTMO 账户 MT5 specification 核实
+# （FTMO-Server3 #531377902，terminal build 6061，tools/mt5/DumpSpec.mq5
+# 在 connected=1 状态下导出；margin_mode=2 hedging、tick_value=1.0、
+# tick_size=0.01、contract=100、min/step=0.01 均与下方已填值交叉核对一致）。
 symbol: XAUUSD
 asset_class: metal
 base_ccy: XAU
@@ -13,17 +15,17 @@ tick_value: 1.0
 contract_size: 100
 min_lot: 0.01
 lot_step: 0.01
-max_lot: null                      # [需核实] MT5 specification
-stops_level_points: null           # [需核实]
-freeze_level_points: null          # [需核实]
-filling_modes: [IOC]               # [需核实] 以 MT5 specification 为准
-account_margin_mode: hedging
+max_lot: 100.0                     # 核实 2026-07-25（SYMBOL_VOLUME_MAX）
+stops_level_points: 0              # 核实 2026-07-25（0 = 无最小停损距离限制）
+freeze_level_points: 0             # 核实 2026-07-25
+filling_modes: [FOK, IOC]          # 核实 2026-07-25（SYMBOL_FILLING_MODE flags=3）
+account_margin_mode: hedging       # 核实 2026-07-25（ACCOUNT_MARGIN_MODE=2）
 
 swap:
-  mode: points
-  long: null                       # [需核实]
-  short: null                      # [需核实]
-  triple_day: null                 # [需核实] 周三或周五，随经纪商而异，不得假设
+  mode: points                     # 核实 2026-07-25（SYMBOL_SWAP_MODE=1 points）
+  long: -74.12                     # 核实 2026-07-25 快照；FTMO 会不定期调整，
+  short: -23.55                    #   S8 前向校准时复核（spec_valid_from 机制）
+  triple_day: wednesday            # 核实 2026-07-25（SWAP_ROLLOVER3DAYS=3=周三）
   charge_time: "17:00 America/New_York"
 
 spec_valid_from: "2026-07-25"
@@ -55,8 +57,11 @@ structural_events:
   - id: comex_settle
     schedule: "13:30 America/New_York"
     kind: futures_settlement
-    source_url: "https://www.cmegroup.com/markets/metals/precious/gold.contractSpecs.html"
-    last_verified: null            # [需核实] 对照 CME settlement procedures 后填日期
+    # GC 主力月结算窗口 13:29:00–13:30:00 ET（VWAP）；SER-9637（2025-12-09
+    # 修订，现行有效）确认窗口未变，仅新增 calendar spread 窗口 13:15–13:30。
+    # SER-9684（2026-03）只涉及 E-mini/1-Ounce，不影响 GC。
+    source_url: "https://www.cmegroup.com/notices/ser/2025/12/ser-9637.html"
+    last_verified: 2026-07-25
 
 regime_breaks:
   - {id: lbma_electronic,   start: 2015-03-20, end: null,

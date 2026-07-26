@@ -1,0 +1,34 @@
+ruleset_id: ftmo_challenge_2026_two_step_standard
+verified_on: "2026-07-25"          # 数值经用户确认，口径经 FTMO Academy 官方页核实
+source_url:                        # ⚠️ 最终仍以你账户后台的实际条款为准；>90 天 CI 警告
+  - "https://academy.ftmo.com/lesson/maximum-daily-loss/"
+  - "https://academy.ftmo.com/lesson/maximum-loss/"
+  - "https://ftmo.com/en/trading-objectives/"
+
+phases:
+  - name: phase1
+    profit_target_pct: 10          # 用户确认 2026-07-25
+    min_trading_days: 4            # 用户确认 2026-07-25
+    max_daily_loss:
+      limit_pct: 5                 # 用户确认 2026-07-25
+      limit_basis: initial_balance # 5% 金额按初始资金计
+      anchor: balance_at_reset     # 阈值 = reset 时刻的 balance − 上述金额（官方确认）。
+                                   # 隔夜持仓的浮亏会整体计入新一天——阈值锚定 balance
+                                   # 而非 equity，这是跨午夜持仓策略的主要违规路径
+      counter: equity              # equity 任一时刻不得低于阈值；含浮动盈亏、佣金、swap
+      reset: "00:00 Europe/Prague" # midnight CE(S)T（官方确认）
+    max_total_loss:
+      limit_pct: 10                # 用户确认 2026-07-25
+      basis: initial_balance
+      drawdown_type: static        # 2-Step 为 static：equity 任一时刻 ≥ 初始资金的 90%
+                                   # （官方确认；1-Step 是 trailing，与本份无关）
+  - name: phase2
+    profit_target_pct: 5           # 用户确认 2026-07-25
+    min_trading_days: 4            # 用户确认 2026-07-25
+    max_daily_loss: {limit_pct: 5, limit_basis: initial_balance, anchor: balance_at_reset,
+                     counter: equity, reset: "00:00 Europe/Prague"}
+    max_total_loss: {limit_pct: 10, basis: initial_balance, drawdown_type: static}
+
+restrictions: {}                   # 挑战阶段无 news window / 周末持仓 / consistency 限制
+                                   # （用户确认 2026-07-25）。⚠️ funded 阶段条款不同，
+                                   # 届时另建 ruleset YAML，不复用本份。

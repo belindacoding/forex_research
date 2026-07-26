@@ -9,8 +9,8 @@ ROLE="${CRUCIBLE_ROLE:-strategy-agent}"
 # 各角色可写路径前缀（与 PROJECT_SPEC.md §2 的角色矩阵一致）
 case "$ROLE" in
   engine-maintainer)
-    ALLOWED=("engine/" "symbols/" "mql5/include/" "tools/" ".github/" ".githooks/"
-             "docs/" "tests/" "CLAUDE.md" "PROJECT_SPEC.md" "Makefile"
+    ALLOWED=("engine/" "symbols/" "rulesets/" "mql5/include/" "tools/" ".github/"
+             ".githooks/" "docs/" "tests/" "CLAUDE.md" "PROJECT_SPEC.md" "Makefile"
              "pyproject.toml" "uv.lock" ".gitignore" "README.md" "conftest.py")
     ;;
   data-ingestor)

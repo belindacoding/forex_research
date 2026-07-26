@@ -52,7 +52,7 @@
 
 | 角色 | 活跃时期 | 可写路径 | 执行机制 |
 |---|---|---|---|
-| `engine-maintainer` | 建设期（M0–M4）；研究期仅响应 `docs/engine-change-requests/` | `engine/`、`symbols/`、`mql5/include/Crucible/`、`tools/`、`.github/` —— **仅通过 PR** | 受保护分支 + CODEOWNERS + 人工 approve 后 merge |
+| `engine-maintainer` | 建设期（M0–M4）；研究期仅响应 `docs/engine-change-requests/` | `engine/`、`symbols/`、`rulesets/`、`mql5/include/Crucible/`、`tools/`、`.github/` —— **仅通过 PR** | 受保护分支 + CODEOWNERS + 人工 approve 后 merge |
 | `data-ingestor` | 数据下载/导入时 | `data/raw/`、`data/curated/`、`data/manifest.json` | 只能经 `tools/` 下的 CLI 执行，产物必须更新 manifest 哈希 |
 | `strategy-agent` | 研究期默认角色 | `hypotheses/`、`strategies/`、`research/`、`mql5/experts/`；`docs/market-structure/` 草稿走 PR | 直接提交到工作分支 |
 | `runtime` | 引擎进程本身 | `ledger/`、`runs/` | 由引擎代码持有写权限；任何 agent 不得手工写这两个目录 |
@@ -146,6 +146,9 @@ crucible/
 ├── symbols/                     # ⛔ 仅经 PR（strategy-agent 可起草，人工批准合入）
 │   ├── XAUUSD.yaml
 │   └── ...
+│
+├── rulesets/                    # ⛔ 仅 engine-maintainer 经 PR：FTMO 条款 YAML（§7.8）
+│   └── ftmo_challenge_2026_two_step_standard.yaml
 │
 ├── docs/
 │   ├── market-structure/        # 每品种一份事实清单 + Edge 矩阵
@@ -452,9 +455,14 @@ applicable_breaks: [lbma_electronic]   # 必须声明哪些 regime break 适用�
 
 ```python
 sim = ChallengeSimulator(ruleset)
-result = sim.run(account_path)    # account_path: 时序 (ts, balance, equity)
-                                  # equity 含浮动盈亏 + 已计提 swap + 佣金
-                                  # 由回测引擎逐分钟（或逐 tick）生成，即 account_events.parquet
+result = sim.run(account_path,    # account_path: 五列事件路径，即 account_events.parquet
+                                  # (ts, balance, equity, open_fill_count, open_position_count)
+                                  # equity 含浮动盈亏 + 已计提 swap + 佣金；行集 = 开局基准行
+                                  # + bar 收盘行 + 成交时刻 post-event 行 + 分钟内 equity 新低行
+                                  # + 终态行（M4 三审/四审裁定：交易日由 accepted open fill 判定、
+                                  # 无持仓由 open_position_count 判定、首次越线时刻无损）
+    challenge_start_ts_utc_ms=..., # 来自 run 产物 metrics.json 的可信声明，与首行核对——
+    initial_balance_micro_usd=...) # flat 截断路径无法冒充挑战开局（M4 四审）
 # -> Passed | Breached(rule, ts) | Incomplete
 ```
 

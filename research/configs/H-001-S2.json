@@ -1,0 +1,39 @@
+{
+  "symbol": "XAUUSD",
+  "screen_name": "research.s2_descriptive_screens:h001_analysis",
+  "screen_params": {
+    "hypothesis_id": "H-001",
+    "market_tz": "Europe/London",
+    "tick_size": 0.01,
+    "centers": [
+      {
+        "name": "control_1100",
+        "cohort": "control",
+        "minute": 660
+      },
+      {
+        "name": "control_1300",
+        "cohort": "control",
+        "minute": 780
+      },
+      {
+        "name": "lbma_pm_treatment",
+        "cohort": "treatment",
+        "minute": 900
+      }
+    ],
+    "pressure_start_offset_minutes": -30,
+    "pressure_end_offset_minutes": -15,
+    "continuation_end_offset_minutes": 15,
+    "lbma_electronic_start": "2015-03-20",
+    "frozen_s2_criteria": {
+      "min_samples_per_group": 1000,
+      "direction": "positive",
+      "max_p_value": 0.01,
+      "n_permutations": 10000,
+      "seed": 1001
+    }
+  },
+  "features": {},
+  "timeframe_ms": 900000
+}

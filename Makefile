@@ -9,11 +9,18 @@ hooks:
 
 check:
 	uv run python tools/validate_registry.py symbols/
+	uv run python tools/check_rulesets.py rulesets/
+	uv run python tools/validate_hypotheses.py
+	uv run python tools/check_strategy_contract.py
+	uv run python tools/ledger_anchor.py --verify-only
 	uv run pytest -q
 
 test:
 	uv run pytest -q
 
+# --paranoid 机制自检。生产入口（M5 起）：
+#   uv run python -m engine.cli paranoid --config cfg.json --trial-id T-x \
+#       --hypothesis-id H-xxx --partitions curated/ticks/...
+# （子进程隔离 + 宏观 available_at 截断；S4 经 `crucible run` 自动前置。）
 paranoid:
-	@echo "✗ --paranoid 未来函数检测在 M3 交付，当前不可用（防止误以为已检查）" >&2
-	@exit 1
+	uv run pytest tests/test_paranoid.py tests/test_pipeline_runner.py -q
