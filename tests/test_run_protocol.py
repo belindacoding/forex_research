@@ -30,14 +30,15 @@ def test_canonical_json_deterministic():
         canonical_json_bytes({"x": float("nan")})
 
 
-def test_run_id_sensitivity_including_seeds_and_partitions():
-    base = make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"])
+def test_run_id_sensitivity_including_seeds_partitions_stage():
+    base = make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"], "S3")
     assert len(base) == 16
-    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p2", "p1"]) == base
-    assert make_run_id("c2", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"]) != base
-    assert make_run_id("c1", "d1", "g1", "e1", {"python": 43}, ["p1", "p2"]) != base
-    # 实际分区集合进 run_id：不同子集必须不同身份（Codex 四审）
-    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1"]) != base
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p2", "p1"], "S3") == base
+    assert make_run_id("c2", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"], "S3") != base
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 43}, ["p1", "p2"], "S3") != base
+    # 实际分区集合与 stage 均进 run_id（Codex 四审/五审）
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1"], "S3") != base
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"], "S4") != base
 
 
 def test_seeds_actually_applied():
@@ -70,6 +71,7 @@ def _git_repo(tmp_path: Path) -> Path:
     g("config", "user.email", "t@t")
     g("config", "user.name", "t")
     (repo / "f.txt").write_text("x")
+    (repo / ".gitignore").write_text("__pycache__/\n")   # 导入策略模块会产生缓存
     g("add", "."), g("commit", "-qm", "init")
     return repo
 
@@ -97,18 +99,17 @@ def _start(repo, runs, led, **over):
 
 
 def _fill_dir(d: Path) -> None:
-    """写入格式合法且字节确定的最小产物集（parquet 可解析校验生效后，
-    文本冒充 parquet 不再可行）。"""
+    """写入 schema 正确且字节确定的最小产物集（列集合校验生效后，
+    单列杂表也不能冒充产物）。"""
     import polars as pl
+    from engine.backtest.artifacts import _DEC_SCHEMA, _EQ_SCHEMA, _TRD_SCHEMA
     from engine.data.store import write_parquet_deterministic
-    df = pl.DataFrame({"x": [1]})
-    for name in REQUIRED_ARTIFACTS:
-        if name == "config.yaml":
-            continue
-        if name.endswith(".parquet"):
-            write_parquet_deterministic(df, d / name)
-        else:
-            (d / name).write_text("{}\n")
+    schemas = {"decisions.parquet": _DEC_SCHEMA, "trades.parquet": _TRD_SCHEMA,
+               "equity.parquet": _EQ_SCHEMA, "account_events.parquet": _EQ_SCHEMA}
+    for name, schema in schemas.items():
+        write_parquet_deterministic(pl.DataFrame(schema=schema), d / name)
+    (d / "metrics.json").write_text(
+        '{"n_bars":0,"n_decisions":0,"n_trades":0}\n')
 
 
 def _write_artifacts(ctx) -> None:
@@ -259,11 +260,12 @@ def _make_repo_with_data(tmp_path):
     return repo, part
 
 
-def _buy_once_factory(params: dict):
-    from engine.backtest import Open
+_STRAT_MODULE = '''
+from engine.backtest import Open
 
+def buy_once_factory(params):
     class BuyOnce:
-        params_spec: dict = {}
+        params_spec = {}
         declared_state = {"done": False}
         def on_bar(self, ctx, state):
             if not state["done"]:
@@ -272,20 +274,33 @@ def _buy_once_factory(params: dict):
                              ctx.hist[0].close - 1.0, None, "t1")], state
             return [], state
     return BuyOnce()
+'''
 
 
-def _run_cfg():
+def _install_strategy(repo: Path, monkeypatch) -> str:
+    """把策略模块写进 tmp 仓库（resolve_factory 强制模块位于仓库内）。"""
+    import subprocess
+    name = f"crucible_test_strat_{repo.parent.name[-8:]}"
+    (repo / f"{name}.py").write_text(_STRAT_MODULE)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "strat"], cwd=repo, check=True,
+                   capture_output=True)
+    monkeypatch.syspath_prepend(str(repo))
+    return f"{name}:buy_once_factory"
+
+
+def _run_cfg(strategy_name: str):
     from engine.backtest.run import RunConfig
     return RunConfig(symbol="XAUUSD", usd_per_r=100.0, balance_usd=100_000.0,
                      leverage=100.0, commission_per_side_usd_per_lot=0.0,
-                     strategy_name="tests.test_run_protocol:_buy_once_factory",
+                     strategy_name=strategy_name,
                      strategy_params={"size_r": 1.0})
 
 
-def test_run_backtest_end_to_end(tmp_path):
+def test_run_backtest_end_to_end(tmp_path, monkeypatch):
     from engine.backtest.run import run_backtest
     repo, part = _make_repo_with_data(tmp_path)
-    cfg = _run_cfg()
+    cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
@@ -307,12 +322,12 @@ def test_run_backtest_end_to_end(tmp_path):
     assert led.latest("T-9")["status"] == "completed"
 
 
-def test_run_backtest_rejects_tampered_partition(tmp_path):
+def test_run_backtest_rejects_tampered_partition(tmp_path, monkeypatch):
     """分区文件被改动（与 manifest 哈希不符）→ 拒绝运行——ticks 真实来源
     由 manifest 绑定（Codex 三审 2026-07-25）。"""
     from engine.backtest.run import run_backtest
     repo, part = _make_repo_with_data(tmp_path)
-    cfg = _run_cfg()
+    cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
@@ -369,7 +384,7 @@ def test_fake_parquet_rejected_at_commit(tmp_path):
     ctx = _start(repo, runs, led)
     _fill_dir(ctx.tmp_dir)
     ctx.path("trades.parquet").write_text("i am not parquet\n")
-    with pytest.raises(RunRejected, match="格式不可解析"):
+    with pytest.raises(RunRejected, match="校验失败|不可解析"):
         ctx.__exit__(None, None, None)
     assert led.latest("T-1")["status"] == "failed"
 
@@ -410,3 +425,47 @@ def test_replay_binds_ledger_row(tmp_path):
     rep = replay_verify(runs, ctx.run_id, _rerun_ok, ledger=led)
     assert any("stage" in p for p in rep["meta_problems"])
     assert not rep["identical"]
+
+
+# ---------- Codex 五审回归（2026-07-25） ----------
+
+def test_strategy_params_nested_nan_rejected():
+    from engine.backtest.run import RunConfig
+    from pydantic import ValidationError
+    base = dict(symbol="XAUUSD", usd_per_r=100.0, balance_usd=1e5,
+                leverage=100.0, commission_per_side_usd_per_lot=0.0,
+                strategy_name="m:f")
+    with pytest.raises(ValidationError, match="非有限数"):
+        RunConfig(**{**base, "strategy_params": {"a": {"b": [1.0, float("nan")]}}})
+    with pytest.raises(ValidationError, match="不可序列化"):
+        RunConfig(**{**base, "strategy_params": {"a": object()}})
+
+
+def test_resolve_factory_outside_repo_rejected(tmp_path):
+    from engine.backtest.run import resolve_factory
+    repo = _git_repo(tmp_path)
+    with pytest.raises(RunRejected, match="不在仓库内"):
+        resolve_factory("json:loads", repo_root=repo)      # stdlib 在仓库外
+
+
+def test_tick_stream_detects_swap_after_check(tmp_path, monkeypatch):
+    """TOCTOU：manifest 校验后、读取前替换分区文件——流式读取按同一份
+    字节验哈希，替换必被检出（Codex 五审 2026-07-25）。"""
+    from engine.backtest.run import _load_ticks_bound
+    repo, part = _make_repo_with_data(tmp_path)
+    stream, _ = _load_ticks_bound(repo, [part])
+    (repo / "data" / part).write_bytes(b"swapped-after-check")
+    with pytest.raises(RunRejected, match="读取时与 manifest 哈希不符"):
+        next(iter(stream))
+
+
+def test_git_recheck_before_commit(tmp_path):
+    """运行期间弄脏工作区 → 提交被拒，产物不落盘（Codex 五审）。"""
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    ctx = _start(repo, runs, led)
+    _write_artifacts(ctx)
+    (repo / "f.txt").write_text("mutated-during-run")
+    with pytest.raises(RunRejected, match="dirty working tree"):
+        ctx.__exit__(None, None, None)
+    assert not (runs / ctx.run_id).exists()
+    assert led.latest("T-1")["status"] == "failed"

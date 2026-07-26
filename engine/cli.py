@@ -55,10 +55,16 @@ def _cmd_replay(args) -> int:
     cfg = RunConfig(**json.loads((run_dir / "config.yaml").read_text()))
 
     def rerun(tmp: Path) -> None:
+        import copy
         from engine.backtest.artifacts import write_artifacts
+        from engine.backtest.run import apply_seeds
+        # 重跑前按原 seeds 重新施种（施加时点早于策略构造）——否则
+        # 构造期消耗随机数的策略必然 replay 失败（Codex 五审 2026-07-25）
+        apply_seeds(meta["seeds"], meta["run_id"])
         engine = _build_engine(REPO_ROOT, cfg)
         ticks, _ = _load_ticks_bound(REPO_ROOT, meta["partitions_read"])
-        strategy = resolve_factory(cfg.strategy_name)(cfg.strategy_params)
+        strategy = resolve_factory(cfg.strategy_name, repo_root=REPO_ROOT)(
+            copy.deepcopy(cfg.strategy_params))
         result = engine.run(ticks, strategy)
         write_artifacts(result, tmp)
         (tmp / "config.yaml").write_bytes(

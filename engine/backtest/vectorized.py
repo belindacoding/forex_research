@@ -20,7 +20,7 @@ from typing import Literal, Sequence
 
 from engine.backtest.strategy import Bar
 
-VECTORIZED_VERSION = "vec-1.1.0"   # 1.1.0: 悲观成本上界参数 + 输入校验
+VECTORIZED_VERSION = "vec-1.2.0"   # 1.2.0: 逐腿 ceil、Signal 数值校验、整数域作差
 
 ExitReason = Literal["sl", "tp", "timeout", "end_of_data"]
 
@@ -31,6 +31,19 @@ class Signal:
     direction: int            # +1/-1
     sl_price: float
     tp_price: float | None
+
+    def __post_init__(self) -> None:
+        import math
+        if self.direction not in (1, -1):
+            raise ValueError(f"direction 必须 ±1: {self.direction}")
+        if self.bar_idx < 0:
+            raise ValueError(f"bar_idx 不得为负: {self.bar_idx}")
+        # NaN SL 会让所有触发比较为假：亏损单变 timeout（Codex 五审）
+        if not (math.isfinite(self.sl_price) and self.sl_price > 0):
+            raise ValueError(f"sl_price 必须为正有限数: {self.sl_price!r}")
+        if self.tp_price is not None and not (
+                math.isfinite(self.tp_price) and self.tp_price > 0):
+            raise ValueError(f"tp_price 必须为正有限数或 None: {self.tp_price!r}")
 
 
 @dataclass(frozen=True)
@@ -55,7 +68,11 @@ def roundturn_cost_ticks(cost: "CostConfig", tick_value: float,
     commission_ticks = 2.0 * cost.commission_per_side_usd_per_lot / tick_value
     k_in = cost.slippage_k["market"]
     k_out = max(cost.slippage_k["market"], cost.slippage_k["stop"])
-    return math.ceil(commission_ticks + (k_in + k_out) * sigma_ticks_upper)
+    # 逐腿 ceil——事件引擎对每次成交各自 ceil(k×σ)，合并后 ceil 一次会
+    # 低估（k=.1/.1, σ=1：合并=1，真实两腿=2；Codex 五审 2026-07-25）
+    return (math.ceil(commission_ticks)
+            + math.ceil(k_in * sigma_ticks_upper)
+            + math.ceil(k_out * sigma_ticks_upper))
 
 
 def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
@@ -76,11 +93,7 @@ def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
     if max_hold_bars < 1:
         raise ValueError("max_hold_bars 必须 ≥ 1")
     out = []
-    for sig in signals:
-        if sig.direction not in (1, -1):
-            raise ValueError(f"direction 必须 ±1: {sig.direction}")
-        if sig.bar_idx < 0:
-            raise ValueError(f"bar_idx 不得为负: {sig.bar_idx}")
+    for sig in signals:                     # 数值校验在 Signal 构造时完成
         entry_idx = sig.bar_idx + 1
         if entry_idx >= len(bars):
             out.append(SignalOutcome(sig, None, None, None, 0, 0))

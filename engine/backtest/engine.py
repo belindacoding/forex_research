@@ -34,8 +34,7 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.1.0"   # 1.1.0: tick 单调强制、σ 逐 bar 接入滑点、
-                                # declared_state 深拷贝
+ENGINE_VERSION = "eng-1.2.0"   # 1.2.0: 终态行同 ts 覆盖 bar 快照（单一状态）
 
 
 class EngineError(Exception):
@@ -196,8 +195,14 @@ class BacktestEngine:
                              * tv * q.steps_to_lots(pos.steps))
                 accrued += pos.swap_accrued_usd
             balance = self.account.balance_usd + self.executor.realized_net_usd
-            res.equity_rows.append((prev_ts, to_micro(balance),
-                                    to_micro(balance + floating + accrued)))
+            final_row = (prev_ts, to_micro(balance),
+                         to_micro(balance + floating + accrued))
+            # 同一 timestamp 不允许两个不同状态：末 tick 与 bar 边界重合时
+            # 终态（tick 执行后）覆盖 bar 收盘快照（Codex 五审 2026-07-25）
+            if res.equity_rows and res.equity_rows[-1][0] == prev_ts:
+                res.equity_rows[-1] = final_row
+            else:
+                res.equity_rows.append(final_row)
 
         res.exec_result = self.executor.result()
         return res

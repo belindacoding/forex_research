@@ -127,14 +127,14 @@ def test_equity_path_hand_computed():
     eng, strat = _engine(), BuyOnce()
     res = eng.run(TICKS, strat)
     assert res.n_bars == 2
-    (ts0, b0, e0), (ts1, b1, e1), (ts2, b2, e2) = res.equity_rows
+    # 末 tick 恰在 bar1 边界：终态行覆盖 bar1 收盘快照（同 ts 单一状态，
+    # Codex 五审）——共两行
+    (ts0, b0, e0), (ts1, b1, e1) = res.equity_rows
     assert (ts0, ts1) == (T0 + 60_000, T0 + 120_000)
     assert b0 == e0 == 100_000_000_000               # bar0 收盘时还没有持仓
-    # bar1 收盘：浮盈 = (200055 − 200005) ticks × 1 USD × 1.00 lot = +50 USD
+    # 浮盈 = (200055 − 200005) ticks × 1 USD × 1.00 lot = +50 USD
     assert b1 == 100_000_000_000
     assert e1 == 100_050_000_000
-    # 终态行（末 tick 后）：本例末 tick 无成交，与 bar1 收盘一致
-    assert (ts2, b2, e2) == (T0 + 120_000, 100_000_000_000, 100_050_000_000)
 
 
 def test_snapshot_precedes_current_tick():
@@ -169,7 +169,7 @@ def test_artifacts_deterministic(tmp_path):
     assert dec["action"].to_list() == ["open"]
     eq = pl.read_parquet(d1 / "equity.parquet")
     assert eq["equity_micro_usd"].to_list() == [
-        100_000_000_000, 100_050_000_000, 100_050_000_000]   # 含终态行
+        100_000_000_000, 100_050_000_000]   # 终态与 bar1 同 ts，单一状态
 
 
 # ---------- Codex 二审回归（2026-07-25） ----------

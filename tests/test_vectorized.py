@@ -106,3 +106,17 @@ def test_pessimistic_costs_subtracted_and_validation():
                          cost_ticks_roundturn=0, holding_cost_ticks_per_bar=0.0)
     with pytest.raises(ValueError, match="bar_idx"):
         _run(bars, Signal(-1, 1, 1999.0, None))
+
+
+def test_per_leg_ceil_and_nan_signal():
+    """逐腿 ceil：k=.1/.1、σ=1 → 1+1=2（合并 ceil 会得 1，低估）；
+    NaN SL 在 Signal 构造时拒绝（会把亏损单变 timeout）。"""
+    import pytest
+    from engine.backtest.vectorized import roundturn_cost_ticks
+    from engine.cost import CostConfig
+    cc = CostConfig(0.0, {"market": 0.1, "stop": 0.1})
+    assert roundturn_cost_ticks(cc, 1.0, 1.0) == 2
+    with pytest.raises(ValueError, match="非负有限数"):
+        roundturn_cost_ticks(cc, 1.0, -1.0)
+    with pytest.raises(ValueError, match="sl_price"):
+        Signal(0, 1, float("nan"), None)

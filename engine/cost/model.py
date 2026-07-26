@@ -50,7 +50,11 @@ class CostConfig:
         if any(not (math.isfinite(k) and k >= 0)
                for k in self.slippage_k.values()):
             raise ValueError("slippage_k 必须为非负有限数")
-        object.__setattr__(self, "slippage_k", dict(self.slippage_k))  # 快照隔离
+        from types import MappingProxyType
+        # 只读代理：构造后内部/外部都改不动（Codex 五审：快照 dict 仍可
+        # 被持有引用者改成负值）
+        object.__setattr__(self, "slippage_k",
+                           MappingProxyType(dict(self.slippage_k)))
 
 
 class CostModel:

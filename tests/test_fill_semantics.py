@@ -415,3 +415,31 @@ def test_nan_and_negative_config_rejected():
     # 负 contract_size 翻转保证金符号——registry 层拒绝
     with pytest.raises(Exception, match="正有限数"):
         _spec(contract_size=-100)
+
+
+def test_sizing_uses_slipped_fill_price():
+    """定仓风险距离必须用含滑点的 fill 价——滑点前报价定仓会低估真实
+    入场风险（Codex 五审：k=10 ticks 时按 $99.75 定仓、真实风险 $109.25）。
+    手算：fill = 200005+10 = 200015（2000.15），dist = 115 ticks →
+    100/115 = 0.869 → 0.86 lot（而非滑点前 105 ticks → 0.95 lot）。"""
+    ex = _executor(slippage_k={"market": 2.0, "stop": 0.0}, sigma=5.0)  # slip=10
+    res = ex.run([Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+                 [ScheduledIntent(T0, LONG)])
+    [pos] = res.open_positions
+    assert pos.open_ticks == 200015
+    assert pos.steps == 86
+
+
+def test_executor_rejects_non_monotonic_ticks():
+    ex = _executor()
+    ex.reset()
+    ex.on_tick(Tick(T0 + 1000, 2000.0, 2000.05))
+    with pytest.raises(ValueError, match="倒退"):
+        ex.on_tick(Tick(T0, 2000.0, 2000.05))
+
+
+def test_cost_config_slippage_immutable():
+    import pytest as _pt
+    cc = CostConfig(0.0, {"market": 0.1, "stop": 0.2})
+    with _pt.raises(TypeError):
+        cc.slippage_k["market"] = -5.0            # 只读代理，改不动

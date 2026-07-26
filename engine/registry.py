@@ -41,6 +41,14 @@ class Swap(_Strict):
     triple_day: Literal["monday", "tuesday", "wednesday", "thursday", "friday"] | None
     charge_time: str
 
+    @field_validator("long", "short")
+    @classmethod
+    def _v_finite(cls, v):
+        import math
+        if v is not None and not math.isfinite(v):
+            raise ValueError(f"swap 值必须为有限数: {v!r}")
+        return v
+
     @field_validator("charge_time")
     @classmethod
     def _v_charge_time(cls, v: str) -> str:

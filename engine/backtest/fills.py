@@ -39,8 +39,8 @@ from engine.backtest.quant import Quantizer, to_micro
 from engine.cost.model import CostModel
 from engine.registry import SymbolSpec
 
-FILL_MODEL_VERSION = "fm-1.3.0"   # 1.3.0: 开仓佣金即时入账 + swap 持仓期
-                                   # 逐次计提（账户路径实时口径）
+FILL_MODEL_VERSION = "fm-1.4.0"   # 1.4.0: 定仓/保证金用含滑点 fill 价；
+                                   # 执行器层 tick 单调守卫
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,7 @@ class TickExecutor:
         self._seq = 0
         self._realized_net_usd = 0.0     # 已实现净盈亏（开仓佣金即时入账）
         self._next_charge_ms: int | None = None
+        self._last_tick_ms: int | None = None
 
     def schedule(self, intents: list[Intent], decided_at_ms: int) -> None:
         """登记一批 Intent（bar 收盘决策）。要求按时间顺序调用。"""
@@ -151,6 +152,12 @@ class TickExecutor:
                 self.cost.next_charge_after(self._next_charge_ms)
 
     def on_tick(self, tick: Tick) -> None:
+        # 时间倒退在执行器层也拒绝——公开接口不得产出 close_ts < open_ts
+        # 的交易（Codex 五审 2026-07-25；引擎层另有同样守卫）
+        if self._last_tick_ms is not None and tick.ts_utc_ms < self._last_tick_ms:
+            raise ValueError(
+                f"tick 时间戳倒退: {tick.ts_utc_ms} < {self._last_tick_ms}")
+        self._last_tick_ms = tick.ts_utc_ms
         # 0) swap 计提（时点先于本 tick 的一切成交活动）
         self._accrue_swap(tick)
         # 1) 已有持仓的 SL/TP（登记顺序）
@@ -278,8 +285,13 @@ class TickExecutor:
                          it.direction, it.size_r, sl_ticks, tp_ticks)
             return
 
-        # R → 手数（§7.2：仓位换算全在引擎侧；风险距离用开仓侧报价 = 实际入场风险）
-        dist_sl_entry = abs(entry_quote_ticks - sl_ticks)
+        # R → 手数（§7.2：仓位换算全在引擎侧）。风险距离与保证金一律用
+        # **含滑点的 fill 价**——滑点前报价定仓会低估真实入场风险
+        # （Codex 五审 2026-07-25：k=10 ticks 时按 $99.75 定仓、真实
+        # 风险 $109.25）。滑点在成交前已知（确定性模型），无前视。
+        slip = self.cost.slippage_ticks("market", self.sigma_ticks)
+        fill_ticks = entry_quote_ticks + slip * it.direction   # 滑点朝不利方向
+        dist_sl_entry = abs(fill_ticks - sl_ticks)
         risk_usd = self.risk.usd_per_r * it.size_r
         lots_raw = risk_usd / (dist_sl_entry * spec.tick_value)
         steps = q.lots_to_steps_floor(lots_raw)
@@ -294,8 +306,8 @@ class TickExecutor:
             return
 
         # 保证金 v1（§7.3.6 保证金不足拒单）：free margin 按 equity 口径
-        # （含浮动盈亏与已计提 swap，与引擎快照一致）
-        open_price = q.ticks_to_price(entry_quote_ticks)
+        # （含浮动盈亏与已计提 swap，与引擎快照一致）；名义价用 fill 价
+        open_price = q.ticks_to_price(fill_ticks)
         margin_req = lots * spec.contract_size * open_price / self.account.leverage
         used = sum(p.margin_usd for p in positions.values())
         floating = self._floating_pnl_usd(positions, tick)
@@ -309,9 +321,6 @@ class TickExecutor:
             self._reject(res, tick, seq, it.tag, "insufficient_margin",
                          it.direction, it.size_r, sl_ticks, tp_ticks)
             return
-
-        slip = self.cost.slippage_ticks("market", self.sigma_ticks)
-        fill_ticks = entry_quote_ticks + slip * it.direction   # 滑点朝不利方向
 
         # 开仓侧佣金即时入账——持仓期间的账户路径必须反映已发生成本
         # （Codex 三审 2026-07-25）

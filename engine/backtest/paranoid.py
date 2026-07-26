@@ -27,7 +27,7 @@ from typing import Callable, Sequence
 from engine.backtest.fills import Tick
 from engine.backtest.intents import Decision
 
-PARANOID_VERSION = "par-1.1.0"   # 1.1.0: 确定性预检 + 能力边界文档化
+PARANOID_VERSION = "par-1.2.0"   # 1.2.0: 空探针判负、零参数工厂接口
 
 
 @dataclass(frozen=True)
