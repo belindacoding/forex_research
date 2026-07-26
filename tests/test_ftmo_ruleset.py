@@ -1,0 +1,205 @@
+"""FTMO ruleset schema / 校验器 / verified_on 时效告警（M4 验收）。"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from engine.ftmo.ruleset import (Ruleset, age_warnings, load_ruleset,
+                                 pct_amount_micro, ruleset_hash)
+
+REPO = Path(__file__).resolve().parents[1]
+CANONICAL = REPO / "rulesets" / "ftmo_challenge_2026_two_step_standard.yaml"
+
+
+@pytest.fixture()
+def rs() -> Ruleset:
+    return load_ruleset(CANONICAL)
+
+
+def _raw() -> dict:
+    return yaml.safe_load(CANONICAL.read_text(encoding="utf-8"))
+
+
+# ---------- 正例：仓库内的正式 ruleset ----------
+
+def test_canonical_yaml_loads(rs):
+    assert rs.ruleset_id == "ftmo_challenge_2026_two_step_standard"
+    assert rs.verified_on == date(2026, 7, 25)
+    assert len(rs.source_url) == 3
+    assert [p.name for p in rs.phases] == ["phase1", "phase2"]
+    p1, p2 = rs.phases
+    assert p1.profit_target_pct == 10 and p2.profit_target_pct == 5
+    for p in (p1, p2):
+        assert p.min_trading_days == 4
+        assert p.max_daily_loss.limit_pct == 5
+        assert p.max_daily_loss.anchor == "balance_at_reset"
+        assert p.max_daily_loss.counter == "equity"
+        assert p.max_daily_loss.limit_basis == "initial_balance"
+        assert p.max_daily_loss.reset == "00:00 Europe/Prague"
+        assert p.max_total_loss.limit_pct == 10
+        assert p.max_total_loss.drawdown_type == "static"
+    assert rs.restrictions == {}
+
+
+def test_phase_lookup(rs):
+    assert rs.phase("phase2").profit_target_pct == 5
+    with pytest.raises(KeyError):
+        rs.phase("funded")
+
+
+def test_ruleset_hash_stable_and_content_bound(rs):
+    h1, h2 = ruleset_hash(rs), ruleset_hash(load_ruleset(CANONICAL))
+    assert h1 == h2 and len(h1) == 64
+    raw = _raw()
+    raw["phases"][0]["profit_target_pct"] = 8
+    assert ruleset_hash(Ruleset.model_validate(raw)) != h1
+
+
+# ---------- fail-closed：未实现口径 / 非法值一律拒绝 ----------
+
+def _reject(mutate):
+    raw = _raw()
+    mutate(raw)
+    with pytest.raises(ValidationError):
+        Ruleset.model_validate(raw)
+
+
+def test_reject_trailing_drawdown():
+    _reject(lambda r: r["phases"][0]["max_total_loss"].__setitem__(
+        "drawdown_type", "trailing"))
+
+
+def test_reject_unknown_anchor():
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "anchor", "equity_at_reset"))
+
+
+def test_reject_balance_counter():
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "counter", "balance"))
+
+
+def test_reject_nonempty_restrictions():
+    _reject(lambda r: r.__setitem__("restrictions", {"news_window": True}))
+
+
+def test_reject_reset_without_tz():
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "reset", "00:00"))
+
+
+def test_reject_unknown_tz():
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "reset", "00:00 Europe/Atlantis"))
+
+
+def test_reject_non_midnight_reset():
+    _reject(lambda r: r["phases"][0]["max_daily_loss"].__setitem__(
+        "reset", "17:00 America/New_York"))
+
+
+def test_reject_nonfinite_and_out_of_range_pct():
+    for bad in (float("nan"), float("inf"), 0, -5, 101):
+        _reject(lambda r, b=bad: r["phases"][0]["max_daily_loss"].__setitem__(
+            "limit_pct", b))
+
+
+def test_reject_duplicate_phase_names():
+    def mutate(r):
+        r["phases"][1]["name"] = "phase1"
+    _reject(mutate)
+
+
+def test_reject_extra_field_and_empty_lists():
+    _reject(lambda r: r.__setitem__("payout_split", 80))
+    _reject(lambda r: r.__setitem__("source_url", []))
+    _reject(lambda r: r.__setitem__("phases", []))
+
+
+def test_load_rejects_non_mapping(tmp_path):
+    p = tmp_path / "bad.yaml"
+    p.write_text("- just\n- a list\n")
+    with pytest.raises(ValueError):
+        load_ruleset(p)
+
+
+# ---------- 百分比 → micro 整数金额（精确、悲观取整） ----------
+
+def test_pct_amount_micro_exact():
+    initial = 100_000 * 1_000_000            # $100k in micro
+    assert pct_amount_micro(initial, 5, rounding="floor") == 5_000_000_000
+    assert pct_amount_micro(initial, 10, rounding="floor") == 10_000_000_000
+    assert pct_amount_micro(initial, 5.0, rounding="floor") == 5_000_000_000
+
+
+def test_pct_amount_micro_rounding_direction():
+    # 0.1% of 999_999 micro = 999.999 → floor 999（限额更严），ceil 1000（目标更严）
+    assert pct_amount_micro(999_999, 0.1, rounding="floor") == 999
+    assert pct_amount_micro(999_999, 0.1, rounding="ceil") == 1000
+    with pytest.raises(ValueError):
+        pct_amount_micro(1, 5, rounding="nearest")
+
+
+# ---------- verified_on 时效（M4 验收：>90 天 CI 告警有测试） ----------
+
+def test_age_warnings_boundaries(rs):
+    v = rs.verified_on
+    assert age_warnings(rs, today=v) == []
+    assert age_warnings(rs, today=v + timedelta(days=90)) == []
+    w = age_warnings(rs, today=v + timedelta(days=91))
+    assert len(w) == 1 and "91 天" in w[0]
+    fut = age_warnings(rs, today=v - timedelta(days=1))
+    assert len(fut) == 1 and "在未来" in fut[0]
+
+
+def _run_tool(rulesets_dir: Path, *flags: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "tools/check_rulesets.py", str(rulesets_dir), *flags],
+        cwd=REPO, capture_output=True, text=True)
+
+
+def _write_ruleset(dir_: Path, verified_on: str) -> None:
+    raw = _raw()
+    raw["verified_on"] = verified_on
+    dir_.mkdir(exist_ok=True)
+    (dir_ / "rs.yaml").write_text(yaml.dump(raw), encoding="utf-8")
+
+
+def test_check_rulesets_cli(tmp_path):
+    today = date.today()
+
+    fresh = tmp_path / "fresh"
+    _write_ruleset(fresh, today.isoformat())
+    r = _run_tool(fresh)
+    assert r.returncode == 0 and "⚠" not in r.stdout
+
+    stale = tmp_path / "stale"
+    _write_ruleset(stale, (today - timedelta(days=120)).isoformat())
+    r = _run_tool(stale)
+    # 本地日期与工具的 UTC 日期可能差一天，不锁精确天数
+    assert r.returncode == 0 and "已过 12" in r.stdout       # 告警但不失败
+    assert _run_tool(stale, "--strict").returncode == 1     # CI 硬门可选
+
+    future = tmp_path / "future"
+    _write_ruleset(future, (today + timedelta(days=3)).isoformat())
+    assert _run_tool(future).returncode == 1                # 未来日期 = 数据有误
+
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "rs.yaml").write_text("ruleset_id: x\n")      # 缺必填字段
+    assert _run_tool(broken).returncode == 1
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert _run_tool(empty).returncode == 1                 # 无 YAML 也算失败
+
+
+def test_repo_rulesets_dir_passes_check():
+    assert _run_tool(REPO / "rulesets").returncode == 0

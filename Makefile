@@ -9,6 +9,7 @@ hooks:
 
 check:
 	uv run python tools/validate_registry.py symbols/
+	uv run python tools/check_rulesets.py rulesets/
 	uv run pytest -q
 
 test:
