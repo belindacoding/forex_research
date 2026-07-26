@@ -16,7 +16,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     echo "  无服务端保护，本 hook 是 force push 的唯一防线，不要绕过。" >&2
     exit 1
   fi
-  PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/)'
+  PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/|Makefile|pyproject\.toml|uv\.lock|CLAUDE\.md|PROJECT_SPEC\.md)'
   if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
     # 新远端分支：diff 基准取与 origin/main 的 merge-base；没有 origin/main
     # 时回退到空树（列出全部内容，宁多勿漏）。此前误用单参数

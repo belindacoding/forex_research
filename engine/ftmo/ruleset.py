@@ -31,7 +31,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 from engine.backtest.run import canonical_json_bytes
 from engine.clock.timebase import parse_wall_tz
 
-FTMO_RULESET_SCHEMA_VERSION = "frs-1.2.0"   # 1.2.0: verified_on 只收 date/ISO 串
+FTMO_RULESET_SCHEMA_VERSION = "frs-1.3.0"   # 1.3.0: YAML loader 拒绝重复
+                                             # mapping key——limit_pct 写两次曾被
+                                             # last-wins 静默覆盖为后值，pydantic
+                                             # 看不到被覆盖的风险规则
+                                             # （M4 四审 2026-07-26）
+                                             # 1.2.0: verified_on 只收 date/ISO 串
                                              # （Unix 整数曾被 lax 解析）、
                                              # source_url 只收 HTTP(S) 列表、
                                              # restrictions 真不可变
@@ -184,8 +189,30 @@ class Ruleset(_StrictModel):
                        f"（有: {[p.name for p in self.phases]}）")
 
 
+class _StrictYamlLoader(yaml.SafeLoader):
+    """拒绝重复 mapping key 的 SafeLoader。yaml.safe_load 对重复键
+    last-wins：`limit_pct: 5` 之后再写 `limit_pct: 50` 会静默加载为
+    50，pydantic 看不到被覆盖的值——金融规则 YAML 不允许（M4 四审
+    2026-07-26）。所有 mapping node（嵌套与 flow 形式）都经
+    construct_mapping，故全覆盖。"""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if isinstance(key, (dict, list, set)):
+                continue           # unhashable 键交给 SafeLoader 自己报错
+            if key in seen:
+                raise ValueError(
+                    f"YAML 重复键 {key!r}（第 {key_node.start_mark.line + 1} 行）"
+                    "——风险规则不允许 last-wins 覆盖")
+            seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
 def load_ruleset(path: Path | str) -> Ruleset:
-    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    raw = yaml.load(Path(path).read_text(encoding="utf-8"),
+                    Loader=_StrictYamlLoader)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: ruleset YAML 顶层必须是 mapping")
     return Ruleset.model_validate(raw)

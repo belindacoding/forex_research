@@ -217,7 +217,54 @@ def test_holiday_slots_skipped_good_friday(rs):
     rep = _mc(rs, _hist_path([gain_day] * 10),
               _cfg(sim_start_date=date(2026, 3, 30))).report()
     assert rep["phases"]["phase1"]["days_to_pass"]["p50"] == 8.0
-    assert rep["calendar"]["slot_policy"] == "weekday_non_full_close"
+    assert rep["calendar"]["slot_policy"] == "market_open_interval_overlap"
+
+
+# ---------- 四审回归：右删失 episode 与市场开放区间 ----------
+
+def test_right_censored_tail_episode_excluded(rs):
+    """四审复现：历史末 episode 仍持仓（右删失）。重复抽样会让下一份
+    剖面首行把 pos 无事件地清零并凭空继承其后的平仓收益——不得进池；
+    剔除量入 report。全删失（池空）→ 拒绝。"""
+    censored_day = [(9, 0, 0, 0, 0, 0), (12, 0, 0, -500, 1, 1)]   # 开仓未平
+    mc = _mc(rs, _hist_path([WIN_DAY] * 3 + [censored_day]), _cfg())
+    assert len(mc._episodes) == 3                     # 尾部删失 episode 不进池
+    assert mc.report()["calendar"]["right_censored_episode_days"] == 1
+    with pytest.raises(ValueError, match="episode"):
+        _mc(rs, _hist_path([censored_day]), _cfg())   # 池空：拒绝
+
+
+def test_slot_eligibility_by_open_interval_overlap(rs):
+    """四审：槽资格 = 布拉格 reset 日历日区间与 open_intervals 相交。
+    一致期周日零开放（纽约周日 18:00 恰为布拉格周一 00:00）；DST 错位
+    周的周日 23:00–24:00 布拉格开市，weekday 过滤会误杀；Good Friday
+    全闭市。"""
+    mc = _mc(rs, _hist_path([WIN_DAY] * 5), _cfg())
+    assert mc._tradable(date(2026, 1, 5))             # 普通周一
+    assert not mc._tradable(date(2026, 1, 10))        # 周六
+    assert not mc._tradable(date(2026, 1, 11))        # 一致期周日
+    assert mc._tradable(date(2026, 10, 25))           # 错位期周日（1h 开市）
+    assert not mc._tradable(date(2026, 4, 3))         # Good Friday
+
+
+def test_source_event_in_maintenance_window_rejected(rs):
+    """源路径成交发生在闭市时段（周二 23:30 布拉格 = 冬令纽约 17:30
+    维护窗）→ 数据或市场日历有误，fail-closed。"""
+    bad_day = [(9, 0, 0, 0, 0, 0), (23, 30, -100, -100, 1, 0)]
+    with pytest.raises(ValueError, match="闭市"):
+        _mc(rs, _hist_path([WIN_DAY, bad_day]), _cfg())
+
+
+def test_rebuilt_event_in_dst_mismatch_window_rejected(rs):
+    """四审复现：1 月 22:30 布拉格（冬令 16:30 ET，开市）的合法成交，
+    搬进美欧 DST 错位周（2026-03-09 起：US 已 EDT、EU 仍 CET）后
+    = 纽约 17:30 维护窗。逐行 is_open 校验必须拒绝，不得给出
+    pass_rate=1.0 的静默重放。"""
+    late_day = [(9, 0, 0, 0, 0, 0), (22, 30, 3_000, 3_000, 1, 0)]
+    mc = _mc(rs, _hist_path([late_day] * 5),
+             _cfg(n_paths=2, sim_start_date=date(2026, 3, 9)))
+    with pytest.raises(ValueError, match="闭市"):
+        mc.report()
 
 
 # ---------- 确定性与 config 记录 ----------
@@ -245,6 +292,8 @@ def test_report_records_config_and_versions(rs):
     assert cfg["episode_pool"] == 5 and cfg["max_episode_days"] == 1
     assert cfg["initial_balance_micro_usd_resolved"] == 100_000 * USD
     assert cfg["phase_chaining"] == "sequential"
+    assert rep["calendar"]["slot_policy"] == "market_open_interval_overlap"
+    assert rep["calendar"]["right_censored_episode_days"] == 0
     assert rep["calendar"]["market_tz"] == "America/New_York"
     assert rep["ruleset_hash"] == ruleset_hash(rs)
     assert set(rep["versions"]) == {"ftmo_sim", "ftmo_mc", "ruleset_schema"}
@@ -276,6 +325,8 @@ def test_config_fail_closed(rs):
                 dict(seed=True), dict(n_paths=True),        # strict：bool 拒绝
                 dict(n_paths=0), dict(horizon_days=0),
                 dict(initial_balance_micro_usd=0),
+                dict(sim_start_date=1784937600),            # Unix 整数拒绝（四审）
+                dict(sim_start_date=datetime(2026, 1, 5)),  # datetime 拒绝
                 dict(extra_field=1)):
         with pytest.raises(ValidationError):
             _cfg(**bad)

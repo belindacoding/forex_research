@@ -455,9 +455,14 @@ applicable_breaks: [lbma_electronic]   # 必须声明哪些 regime break 适用�
 
 ```python
 sim = ChallengeSimulator(ruleset)
-result = sim.run(account_path)    # account_path: 时序 (ts, balance, equity)
-                                  # equity 含浮动盈亏 + 已计提 swap + 佣金
-                                  # 由回测引擎逐分钟（或逐 tick）生成，即 account_events.parquet
+result = sim.run(account_path,    # account_path: 五列事件路径，即 account_events.parquet
+                                  # (ts, balance, equity, open_fill_count, open_position_count)
+                                  # equity 含浮动盈亏 + 已计提 swap + 佣金；行集 = 开局基准行
+                                  # + bar 收盘行 + 成交时刻 post-event 行 + 分钟内 equity 新低行
+                                  # + 终态行（M4 三审/四审裁定：交易日由 accepted open fill 判定、
+                                  # 无持仓由 open_position_count 判定、首次越线时刻无损）
+    challenge_start_ts_utc_ms=..., # 来自 run 产物 metrics.json 的可信声明，与首行核对——
+    initial_balance_micro_usd=...) # flat 截断路径无法冒充挑战开局（M4 四审）
 # -> Passed | Breached(rule, ts) | Incomplete
 ```
 

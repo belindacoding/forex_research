@@ -168,6 +168,26 @@ def test_source_url_rejects_sets_and_non_http():
     _reject(lambda r: r.__setitem__("source_url", [42]))
 
 
+def test_duplicate_yaml_keys_rejected(tmp_path):
+    """四审复现：yaml.safe_load 对重复键 last-wins——limit_pct 写两次
+    静默加载为后值，pydantic 看不到被覆盖的风险规则。嵌套 block 与
+    flow mapping 都必须拒绝。"""
+    text = CANONICAL.read_text(encoding="utf-8")
+    block = tmp_path / "block.yaml"
+    block.write_text(text.replace(
+        "      limit_pct: 5                 # 用户确认 2026-07-25",
+        "      limit_pct: 5\n      limit_pct: 50", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="重复键"):
+        load_ruleset(block)
+    flow = tmp_path / "flow.yaml"
+    flow.write_text(text.replace(
+        "max_total_loss: {limit_pct: 10, basis: initial_balance, drawdown_type: static}",
+        "max_total_loss: {limit_pct: 10, limit_pct: 50, basis: initial_balance, "
+        "drawdown_type: static}", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="重复键"):
+        load_ruleset(flow)
+
+
 def test_load_rejects_non_mapping(tmp_path):
     p = tmp_path / "bad.yaml"
     p.write_text("- just\n- a list\n")
@@ -280,10 +300,19 @@ def test_ci_and_governance_wiring():
     assert "ruleset-freshness" not in ci             # 已并入 check job
     assert "|| echo" not in ci
     assert ci.count("astral-sh/setup-uv") == 1       # 单 job 用 uv：无缓存竞态
+    # 四审：annotation 步骤必须先于 make check——否则 make check 里的
+    # 无 --github 检查先失败，::error annotation 永远不执行
+    assert (ci.index("check_rulesets.py rulesets/ --github")
+            < ci.index("- run: make check"))
+    assert not ci.endswith("\n\n") and ci.endswith("\n")   # git diff --check 干净
     assert "|rulesets/" in ci        # protected-paths 正则
     assert "/rulesets/" in (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
     prepush = (REPO / ".githooks" / "pre-push").read_text(encoding="utf-8")
     assert "|rulesets/" in prepush
+    # 四审：pre-push 保护清单与 CI protected-paths 对齐（顶层治理文件）
+    for token in ("Makefile", "pyproject\\.toml", "uv\\.lock",
+                  "CLAUDE\\.md", "PROJECT_SPEC\\.md"):
+        assert token in prepush
     # 三审：新分支必须与 merge-base/空树比对，不得 diff 工作树
     assert "merge-base" in prepush
     assert "4b825dc642cb6eb9a060e54bf8d69288fbee4904" in prepush

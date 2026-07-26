@@ -52,7 +52,13 @@ import polars as pl
 from engine.clock.timebase import dt_to_utc_ms, parse_wall_tz, utc_ms_to_dt, wall_to_utc
 from engine.ftmo.ruleset import PhaseRules, Ruleset, pct_amount_micro
 
-FTMO_SIM_VERSION = "ftmo-sim-1.2.0"   # 1.2.0: 路径必须以 challenge 开局基准行
+FTMO_SIM_VERSION = "ftmo-sim-1.3.0"   # 1.3.0: 判定必须携带来自 run/meta 的
+                                       # 可信 challenge_start_ts + initial（与
+                                       # 首行核对）——首行 fills=0/pos=0 只能
+                                       # 证明"像开局"，任何平仓后的 flat 行都
+                                       # 满足，行值自身无法证明"这是第一行"
+                                       # （M4 四审 2026-07-26）
+                                       # 1.2.0: 路径必须以 challenge 开局基准行
                                        # 开始，废除 initial_balance 覆盖参数——
                                        # 截断路径缺少真实日内锚/既往交易日/
                                        # 既往违规状态，凭 initial 无法补全，
@@ -213,21 +219,40 @@ class ChallengeSimulator:
         return self.ruleset.phase(phase)
 
     def run(self, account_path: pl.DataFrame, *, phase: str | None = None,
-            ) -> Passed | Breached | Incomplete:
+            challenge_start_ts_utc_ms: int,
+            initial_balance_micro_usd: int) -> Passed | Breached | Incomplete:
         """对单一阶段判定一条账户路径。
 
-        路径必须从挑战开局态开始（require_challenge_start）；初始资金 =
-        首行 balance。不提供 initial 覆盖——它假装能处理截断路径，
-        实际缺少 carry-in state（M4 三审移除）。
+        challenge_start_ts_utc_ms / initial_balance_micro_usd 是**来自
+        run/meta 的可信声明**（metrics.json 的同名键；MC 是自己所建路径
+        的声明方），不是从路径推断的：首行 fills=0/pos=0 只能证明"像
+        开局"——任何平仓后的 flat 行都满足，行值自身无法证明"这是第
+        一行"（M4 四审复现：违规后回正、从 flat 行截断的路径曾判
+        Passed）。首行与声明不符即拒绝；截断路径因此必然在时刻或初始
+        资金上暴露。续跑需要完整 carry-in state，未实现，fail-closed。
         """
         ph = self._resolve_phase(phase)
+        for name, v in (("challenge_start_ts_utc_ms", challenge_start_ts_utc_ms),
+                        ("initial_balance_micro_usd", initial_balance_micro_usd)):
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise AccountPathError(
+                    f"{name} 必须为 int（来自 run/meta 的可信声明）: {v!r}")
+        initial = initial_balance_micro_usd
+        if initial <= 0:
+            raise AccountPathError(f"初始资金必须为正: {initial}")
         p = validate_account_path(account_path,
                                   require_fills=ph.min_trading_days > 0)
         require_challenge_start(p)
         ts, bal, eq = p.ts, p.bal, p.eq
-        initial = int(bal[0])
-        if initial <= 0:
-            raise AccountPathError(f"初始资金必须为正: {initial}")
+        if int(ts[0]) != challenge_start_ts_utc_ms:
+            raise AccountPathError(
+                f"首行时刻 {int(ts[0])} != 声明的 challenge_start_ts "
+                f"{challenge_start_ts_utc_ms}——疑似截断路径（平仓后的 flat "
+                "行冒充开局），拒绝判定")
+        if int(bal[0]) != initial or int(eq[0]) != initial:
+            raise AccountPathError(
+                f"首行 balance/equity ({int(bal[0])}/{int(eq[0])}) != 声明的"
+                f"初始资金 {initial}——疑似截断或篡改路径，拒绝判定")
 
         wall, tz = parse_wall_tz(ph.max_daily_loss.reset)
         _days, reset = reset_grid(int(ts[0]), int(ts[-1]), wall, tz)

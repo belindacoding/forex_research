@@ -105,11 +105,18 @@ def _fill_dir(d: Path) -> None:
     from engine.backtest.artifacts import (_ACCT_SCHEMA, _DEC_SCHEMA,
                                            _EQ_SCHEMA, _TRD_SCHEMA)
     from engine.data.store import write_parquet_deterministic
-    # M4 三审裁定：account_events 升五列事件路径（此行随契约同步更新）
+    # M4 三审裁定：account_events 升五列事件路径；四审起产物校验要求
+    # account_events 非空且首行为开局基准行（此段随契约同步更新）
     schemas = {"decisions.parquet": _DEC_SCHEMA, "trades.parquet": _TRD_SCHEMA,
                "equity.parquet": _EQ_SCHEMA, "account_events.parquet": _ACCT_SCHEMA}
     for name, schema in schemas.items():
-        write_parquet_deterministic(pl.DataFrame(schema=schema), d / name)
+        if name == "account_events.parquet":
+            df = pl.DataFrame({"ts_utc_ms": [0], "balance_micro_usd": [1],
+                               "equity_micro_usd": [1], "open_fill_count": [0],
+                               "open_position_count": [0]}, schema=schema)
+        else:
+            df = pl.DataFrame(schema=schema)
+        write_parquet_deterministic(df, d / name)
     (d / "metrics.json").write_text(
         '{"n_bars":0,"n_decisions":0,"n_trades":0}\n')
 

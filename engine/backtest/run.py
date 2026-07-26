@@ -307,29 +307,44 @@ class RunContext:
             "status": status, "run_id": self.run_id})
 
     def _validate_artifact_formats(self) -> None:
-        """格式 + schema 校验：parquet 列名必须与 §7.3.9 契约一致，
-        metrics 必含关键键——单列杂表冒充产物不能 completed
-        （Codex 五审 2026-07-25）。"""
+        """格式 + schema 校验：parquet 列名**与 dtype** 必须与 §7.3.9 契约
+        一致（只比列名时五列全写成 Utf8 也能 completed——M4 四审），
+        metrics 必含关键键；account_events 另验非空、无 null、严格时序
+        与开局基准行契约。"""
         import polars as pl
         from engine.backtest.artifacts import (_ACCT_SCHEMA, _DEC_SCHEMA,
                                                _EQ_SCHEMA, _TRD_SCHEMA)
-        expected_cols = {
-            "decisions.parquet": set(_DEC_SCHEMA),
-            "trades.parquet": set(_TRD_SCHEMA),
-            "equity.parquet": set(_EQ_SCHEMA),
+        expected_schema = {
+            "decisions.parquet": dict(_DEC_SCHEMA),
+            "trades.parquet": dict(_TRD_SCHEMA),
+            "equity.parquet": dict(_EQ_SCHEMA),
             # M4 三审：account_events = 五列事件路径（含 open_fill_count /
             # open_position_count），与 equity 分化
-            "account_events.parquet": set(_ACCT_SCHEMA),
+            "account_events.parquet": dict(_ACCT_SCHEMA),
         }
         for name in REQUIRED_ARTIFACTS:
             p = self.tmp_dir / name
             try:
                 if name.endswith(".parquet"):
-                    cols = set(pl.read_parquet_schema(p))
-                    if cols != expected_cols[name]:
+                    schema = dict(pl.read_parquet_schema(p))
+                    if schema != expected_schema[name]:
                         raise ValueError(
-                            f"列集合不符: {sorted(cols)} != "
-                            f"{sorted(expected_cols[name])}")
+                            f"列/类型不符: {schema} != {expected_schema[name]}")
+                    if name == "account_events.parquet":
+                        df = pl.read_parquet(p)
+                        if df.height == 0:
+                            raise ValueError(
+                                "account_events 为空——至少需开局基准行")
+                        if any(df[c].null_count() for c in df.columns):
+                            raise ValueError("account_events 含 null")
+                        d = df["ts_utc_ms"].diff().slice(1)
+                        if d.len() and not (d > 0).all():
+                            raise ValueError("account_events ts 非严格递增")
+                        r0 = df.row(0)
+                        if r0[3] != 0 or r0[4] != 0 or r0[1] != r0[2]:
+                            raise ValueError(
+                                "account_events 首行不是开局基准行"
+                                "（需 fills=0、pos=0、balance==equity）")
                 elif name == "metrics.json":
                     m = json.loads(p.read_text())
                     need = {"n_bars", "n_decisions", "n_trades"}
@@ -593,6 +608,13 @@ def _metrics_dict(result) -> dict:
                                     if result.equity_rows else None),
         "final_equity_micro_usd": (result.equity_rows[-1][2]
                                    if result.equity_rows else None),
+        # FTMO 模拟器要求的可信声明（M4 四审）：challenge 起点与初始资金
+        # 由 run 产物携带，判定时与 account_events 首行核对——防 flat
+        # 截断冒充开局
+        "challenge_start_ts_utc_ms": (result.account_rows[0][0]
+                                      if result.account_rows else None),
+        "initial_balance_micro_usd": (result.account_rows[0][1]
+                                      if result.account_rows else None),
     }
 
 

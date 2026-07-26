@@ -35,7 +35,9 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
 
 - [ ] 策略编写契约文档化并由 runner 静态检查：随机性只允许来自
       施种源（`random`/`np.random.*` 全局；`default_rng()` 禁用）
-- [ ] account_events 与 equity 分化：M4 FTMO 模拟器接入时按其口径
-      重定义 account_events（当前两者同内容）
+- [ ] account_events 与 equity 分化：五列事件路径（开局基准行/成交
+      post-event 行/分钟内 equity 新低行）已随 M4 三审/四审裁定前拉落地
+      （eng-1.4.0）；M5 承接剩余部分——更丰富的事件类型（swap 计提行、
+      逐 tick 粒度选项）与大规模运行下的行数/性能评估
 - [ ] 大规模运行的内存/性能：tick 流按 chunk 进引擎（当前逐分区
       DataFrame → Python 对象仍是每 tick 一对象）；numba 热路径（§9）

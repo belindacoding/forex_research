@@ -47,13 +47,13 @@ def _spec() -> SymbolSpec:
     })
 
 
-def _engine(commission=7.0) -> BacktestEngine:
+def _engine(commission=7.0, usd_per_r=100.0) -> BacktestEngine:
     spec = _spec()
     cost = CostModel(CostConfig(commission_per_side_usd_per_lot=commission),
                      swap=spec.swap, tick_value=spec.tick_value,
                      tick_size=spec.tick_size)
     account = AccountConfig(balance_usd=100_000.0, leverage=100.0)
-    executor = TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), account)
+    executor = TickExecutor(spec, cost, RiskConfig(usd_per_r=usd_per_r), account)
     return BacktestEngine(symbol="TEST", executor=executor, account=account,
                           clock=load_symbol_clock("XAUUSD"))
 
@@ -122,6 +122,40 @@ def test_fill_between_bars_gets_own_row_not_next_minute():
     assert np.all(np.diff(ts) > 0)
 
 
+def test_intra_minute_equity_low_recorded_and_breach_detected():
+    """四审复现：分钟内 equity 探底回升，bar 行 + 事件行都不含最低点，
+    喂 Simulator 曾得 Incomplete 而真实应 Breached。分钟内严格新低行
+    必须落在真实 tick 时刻；段内任意下阈值的首次越线时刻由此无损。"""
+    # usd_per_r=10_000、SL 距 10_000 ticks（$100）→ 1.00 lot；佣金 7
+    ticks = [Tick(T0, 2000.00, 2000.05), Tick(T0 + 30 * S, 2000.10, 2000.15),
+             Tick(T0 + 60 * S, 2000.00, 2000.05),   # 开仓 @ Ask 200005
+             Tick(T0 + 70 * S, 1950.00, 1950.05),   # 分钟内探底（未触 SL 1900.05）
+             Tick(T0 + 80 * S, 2000.00, 2000.05),   # 回升
+             Tick(T0 + 120 * S, 2000.00, 2000.05)]  # bar 收盘 + 终态
+    res = _engine(usd_per_r=10_000.0).run(ticks, BuyOnce(sl_price=1900.05))
+    # 探底 tick：equity = 99_993 + (195000−200005)×$1×1.00 = 94_988 < 95k
+    dip_row = (T0 + 70 * S, 99_993 * USD, 94_988 * USD, 0, 1)
+    assert dip_row in res.account_rows
+    ts = np.array([r[0] for r in res.account_rows])
+    assert np.all(np.diff(ts) > 0)
+    # 回升 tick 不落行（只记严格新低，不是逐 tick 全量）
+    assert not any(r[0] == T0 + 80 * S for r in res.account_rows)
+    # 端到端：喂 FTMO 模拟器必须 Breached 且时刻精确到探底 tick
+    df = pl.DataFrame(
+        [dict(zip(("ts_utc_ms", "balance_micro_usd", "equity_micro_usd",
+                   "open_fill_count", "open_position_count"), r))
+         for r in res.account_rows],
+        schema={"ts_utc_ms": pl.Int64, "balance_micro_usd": pl.Int64,
+                "equity_micro_usd": pl.Int64, "open_fill_count": pl.Int64,
+                "open_position_count": pl.Int64})
+    sim = ChallengeSimulator(load_ruleset(
+        REPO / "rulesets" / "ftmo_challenge_2026_two_step_standard.yaml"))
+    res_ftmo = sim.run(df, challenge_start_ts_utc_ms=res.account_rows[0][0],
+                       initial_balance_micro_usd=res.account_rows[0][1])
+    assert res_ftmo.rule == "max_daily_loss"
+    assert res_ftmo.ts_utc_ms == T0 + 70 * S
+
+
 def test_account_rows_feed_ftmo_simulator_end_to_end():
     """生产侧五列与 FTMO 模拟器消费契约端到端对接：引擎产出直接喂
     ChallengeSimulator 不再 fail-closed（三列时代会被拒绝）。"""
@@ -139,5 +173,7 @@ def test_account_rows_feed_ftmo_simulator_end_to_end():
                 "open_position_count": pl.Int64})
     sim = ChallengeSimulator(load_ruleset(
         REPO / "rulesets" / "ftmo_challenge_2026_two_step_standard.yaml"))
-    res_ftmo = sim.run(df)
+    res_ftmo = sim.run(df,   # 可信声明来自 run 产物（metrics.json 同名键）
+                       challenge_start_ts_utc_ms=res.account_rows[0][0],
+                       initial_balance_micro_usd=res.account_rows[0][1])
     assert isinstance(res_ftmo, Incomplete)

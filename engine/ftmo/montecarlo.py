@@ -44,7 +44,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from math import isfinite
 
 import numpy as np
@@ -61,7 +61,15 @@ from engine.ftmo.simulator import (COL_FILLS, COL_POSITIONS, FTMO_SIM_VERSION,
                                    Passed, require_challenge_start, reset_grid,
                                    validate_account_path)
 
-FTMO_MC_VERSION = "ftmo-mc-1.2.0"   # 1.2.0: flat-to-flat episode 原子重采样、
+FTMO_MC_VERSION = "ftmo-mc-1.3.0"   # 1.3.0: 槽资格 = Prague reset 区间与
+                                     # open_intervals 相交（错位周的布拉格周日
+                                     # 晚间是开市时段，weekday 过滤误杀；假日/
+                                     # 维护窗/early-close 全走 MarketHours）；
+                                     # 源/重建成交事件逐行 is_open 校验（DST
+                                     # 错位搬运落进维护窗即拒绝）；右删失
+                                     # episode 剔除出池并入 report
+                                     # （M4 四审 2026-07-26）
+                                     # 1.2.0: flat-to-flat episode 原子重采样、
                                      # 可交易日槽接入市场假日日历、非交易日
                                      # 剖面 fail-closed、开局基准行前置
                                      # （M4 三审 2026-07-26）
@@ -87,6 +95,18 @@ class MonteCarloConfig(BaseModel):
             raise ValueError(f"block_len_mean_days 必须为有限数: {v!r}")
         return v
 
+    @field_validator("sim_start_date", mode="before")
+    @classmethod
+    def _v_start(cls, v):
+        """只收 None / date / ISO 串——lax date 会把 Unix 整数静默解析
+        （M4 四审 2026-07-26）。"""
+        if v is None or (isinstance(v, date) and not isinstance(v, datetime)):
+            return v
+        if isinstance(v, str):
+            return date.fromisoformat(v)
+        raise ValueError(
+            f"sim_start_date 必须是 ISO 日期串或 date（拒绝 Unix 整数等）: {v!r}")
+
 
 @dataclass(frozen=True)
 class _DayProfile:
@@ -95,6 +115,8 @@ class _DayProfile:
     deq: np.ndarray        # equity − 前日末 balance（int64 micro）
     fills: np.ndarray      # open_fill_count（int64）
     pos: np.ndarray        # open_position_count（int64）
+    events: np.ndarray     # bool：成交事件行（fills>0 或仓位数变化）——
+                           # 源与重建两侧都要逐行过 MarketHours.is_open
 
 
 def sample_day_indices(rng: np.random.Generator, pool_size: int,
@@ -127,6 +149,7 @@ class MonteCarloChallenge:
         if len(resets) != 1:
             raise ValueError(f"各 phase 的 reset 口径不一致，未实现: {sorted(resets)}")
         self._wall, self._tz = parse_wall_tz(next(iter(resets)))
+        self._tradable_cache: dict[date, bool] = {}
 
         need_fills = any(p.min_trading_days > 0 for p in ruleset.phases)
         ap = validate_account_path(account_path, require_fills=need_fills)
@@ -137,7 +160,10 @@ class MonteCarloChallenge:
                          else hist_initial)
         self._episodes = self._decompose(ap, hist_initial)
         if not self._episodes:
-            raise ValueError("历史路径没有任何可交易日剖面")
+            raise ValueError(
+                "历史路径没有任何可入池的完整 episode"
+                "（可交易日剖面为空，或全部被右删失剔除——"
+                f"censored_days={self._censored_episode_days}）")
         self._max_ep_days = max(len(e) for e in self._episodes)
 
         start = (config.sim_start_date if config.sim_start_date is not None
@@ -162,11 +188,18 @@ class MonteCarloChallenge:
              for x, r in zip(slot_dates, self._slot_reset)], dtype=np.int64)
         self._report_cache: dict | None = None
 
+    def _reset_ms(self, d: date) -> int:
+        return dt_to_utc_ms(wall_to_utc(d, self._wall, self._tz))
+
     def _tradable(self, d: date) -> bool:
-        """可交易日：市场时区周一至周五且非全闭市假日。假日日期按日历日
-        比对（假日以市场当地日期定义，与 reset 时区的日期在交易主时段
-        一致）。"""
-        return d.weekday() < 5 and not self._mh.is_full_close(d)
+        """可交易日：该 reset 日历日区间 [reset_d, reset_{d+1}) 与市场
+        开放区间相交（M4 四审：weekday/full-close 近似会误杀 DST 错位周
+        的布拉格周日晚间开市时段，并绕过 early-close/维护窗结构；改由
+        MarketHours.open_intervals 判定）。"""
+        if d not in self._tradable_cache:
+            self._tradable_cache[d] = self._mh.open_ms_between(
+                self._reset_ms(d), self._reset_ms(d + timedelta(days=1))) > 0
+        return self._tradable_cache[d]
 
     def _decompose(self, ap, hist_initial: int) -> list[list[_DayProfile]]:
         """日剖面 → flat-to-flat episode 列表。"""
@@ -185,32 +218,46 @@ class MonteCarloChallenge:
             # 首日之前没有行 → 初始资金。恰在 reset 的行属本日，其
             # swap/佣金跳变保留在 dbal[0] 中
             base = int(bal[i0 - 1]) if i0 > 0 else hist_initial
+            carry_in = prev_end_pos
+            pos_day = ap.pos[sel].astype(np.int64)
+            fills_day = fills[sel].astype(np.int64)
+            prev_pos = np.concatenate(([carry_in], pos_day[:-1]))
             prof = _DayProfile(
                 offs_ms=(ts[sel] - reset[k]).astype(np.int64),
                 dbal=(bal[sel] - base).astype(np.int64),
                 deq=(ap.eq[sel] - base).astype(np.int64),
-                fills=fills[sel].astype(np.int64),
-                pos=ap.pos[sel].astype(np.int64))
-            carry_in = prev_end_pos
-            prev_end_pos = int(prof.pos[-1])
+                fills=fills_day, pos=pos_day,
+                events=(fills_day > 0) | (pos_day != prev_pos))
+            prev_end_pos = int(pos_day[-1])
             d = day_dates[int(k)]
             if not self._tradable(d):
-                is_null = (carry_in == 0 and int(prof.pos.max()) == 0
-                           and int(prof.fills.max()) == 0
+                is_null = (carry_in == 0 and int(pos_day.max()) == 0
+                           and int(fills_day.max()) == 0
                            and not prof.dbal.any() and not prof.deq.any())
                 if is_null:
-                    # 纯快照日（周末/假日、无任何经济内容）：剔除无损——
+                    # 纯快照日（无任何经济内容的非交易日）：剔除无损——
                     # 留着会稀释剖面池（M4 三审复现：通过率 1.00 → 0.47）
                     self._dropped_null_days += 1
                     continue
                 raise ValueError(
-                    f"{d}: 非交易日（周末/全闭市假日）存在经济内容"
-                    "（持仓/成交/账户变动）——其重放语义未实现，拒绝"
-                    "（fail-closed，M4 三审 2026-07-26）")
+                    f"{d}: 非交易日存在经济内容（持仓/成交/账户变动）——"
+                    "其重放语义未实现，拒绝（fail-closed，M4 三审 2026-07-26）")
+            for t in ts[sel][prof.events]:
+                if not self._mh.is_open(int(t)):
+                    raise ValueError(
+                        f"{d}: 源路径成交事件发生在闭市时段（ts={int(t)}，"
+                        "维护窗/early-close/假日）——数据或市场日历有误，"
+                        "拒绝（M4 四审 2026-07-26）")
             if carry_in > 0 and episodes:
                 episodes[-1].append(prof)   # 隔夜持仓：粘进当前 episode
             else:
                 episodes.append([prof])     # flat 边界：新 episode
+        # 右删失：历史末 episode 若仍持仓（未见平仓），重复抽样会让下一
+        # 份剖面首行把 pos 无事件地清零并凭空继承收益——不得进池
+        # （M4 四审 2026-07-26）；剔除量入 report
+        self._censored_episode_days = 0
+        if episodes and int(episodes[-1][-1].pos[-1]) != 0:
+            self._censored_episode_days = len(episodes.pop())
         return episodes
 
     # ---------- 重建 ----------
@@ -246,9 +293,22 @@ class MonteCarloChallenge:
             k = slot_lo + j
             if int(prof.offs_ms[-1]) >= int(self._slot_len[k]):
                 raise ValueError(
-                    "日剖面超出槽长——可交易日剖面均来自 24h 日历日"
-                    "（DST 跳变只在周日），不应发生；拒绝静默截断")
-            parts["ts_utc_ms"].append(self._slot_reset[k] + prof.offs_ms)
+                    "日剖面超出槽长（历史日与目标槽日历日长度不同，如 DST "
+                    "跳变周日剖面落入 23/24h 槽）——拒绝静默截断")
+            row_ts = self._slot_reset[k] + prof.offs_ms
+            for t in row_ts[prof.events]:
+                # 重建后的成交事件必须仍落在开市时段：布拉格墙上偏移
+                # 跨 DST 错位周搬运会落进纽约维护窗/early-close
+                # （M4 四审复现：1 月 22:30 布拉格的合法成交搬到错位周
+                # 后 = 纽约 17:30 维护窗）
+                if not self._mh.is_open(int(t)):
+                    raise ValueError(
+                        f"重建路径的成交事件落在闭市时段（slot "
+                        f"{self._slot_dates[k]}，ts={int(t)}）——历史时段与"
+                        "模拟窗口跨 DST 错位/假日结构不相容，拒绝静默重放；"
+                        "请改用与历史同一 DST 结构的 sim_start_date"
+                        "（M4 四审 2026-07-26）")
+            parts["ts_utc_ms"].append(row_ts)
             parts["balance_micro_usd"].append(balance + prof.dbal)
             parts["equity_micro_usd"].append(balance + prof.deq)
             parts[COL_FILLS].append(prof.fills)
@@ -283,7 +343,10 @@ class MonteCarloChallenge:
                 res = self._sim.run(
                     self._build_path(cursor,
                                      day_stream[cursor:cursor + cfg.horizon_days]),
-                    phase=ph.name)
+                    phase=ph.name,
+                    # MC 是自己所建合成路径的可信声明方（M4 四审）
+                    challenge_start_ts_utc_ms=int(self._slot_reset[cursor]) - 1,
+                    initial_balance_micro_usd=self._initial)
                 s = stats[ph.name]
                 s["n_simulated"] += 1
                 if isinstance(res, Passed):
@@ -356,9 +419,10 @@ class MonteCarloChallenge:
                        "max_episode_days": self._max_ep_days,
                        "phase_chaining": "sequential"},
             "calendar": {
-                "slot_policy": "weekday_non_full_close",
+                "slot_policy": "market_open_interval_overlap",
                 "market_tz": str(self._mh.tz),
-                "dropped_null_nontradable_days": int(self._dropped_null_days)},
+                "dropped_null_nontradable_days": int(self._dropped_null_days),
+                "right_censored_episode_days": int(self._censored_episode_days)},
             "phases": {p.name: phase_block(i, p.name)
                        for i, p in enumerate(phases)},
             "joint_pass_rate": joint / cfg.n_paths,   # 顺序完成全部阶段的路径概率

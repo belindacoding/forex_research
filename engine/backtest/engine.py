@@ -34,10 +34,13 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.3.0"   # 1.3.0: account_events 升五列事件路径——开局
-                                # 基准行 + 成交时刻 post-event 行 + 同 ts 确定性
-                                # 合并（M4 三审裁定 2026-07-26）。equity_rows
-                                # （bar 分钟网格）保持三列不变
+ENGINE_VERSION = "eng-1.4.0"   # 1.4.0: account_events 增分钟内 equity 新低行
+                                # （行间下包络）——bar 行 + 事件行会漏掉分钟内
+                                # 探底回升，喂 FTMO 模拟器得 Incomplete 而真实
+                                # 应 Breached；段内任意下阈值的首次越线时刻都
+                                # 落在严格新低行上，判定无损（M4 四审
+                                # 2026-07-26）
+                                # 1.3.0: 五列事件路径（基准/成交/终态行）
 
 
 class EngineError(Exception):
@@ -85,12 +88,14 @@ class EngineResult:
     equity_rows: list[tuple[int, int, int]] = field(default_factory=list)
     # (ts_utc_ms, balance_micro_usd, equity_micro_usd) —— bar 收盘分钟网格
     account_rows: list[tuple[int, int, int, int, int]] = field(default_factory=list)
-    # account_events 口径（M4 三审裁定，FTMO 模拟器的输入）：
+    # account_events 口径（M4 三审/四审裁定，FTMO 模拟器的输入）：
     # (ts, balance, equity, open_fill_count, open_position_count)
-    # = 开局基准行(0,0) + bar 收盘行 + 成交时刻 post-event 行 + 终态行；
+    # = 开局基准行(0,0) + bar 收盘行 + 成交时刻 post-event 行 +
+    #   分钟内 equity 严格新低行（行间下包络） + 终态行；
     # open_fill_count 只统计该 ts 的 accepted open fill；同 ts 合并为
     # 单行（事件后状态覆盖，fill 数累加），跨午夜成交因此落在真实
-    # 成交时刻，不会被汇总进下一条分钟行
+    # 成交时刻，不会被汇总进下一条分钟行。新低行使任何下阈值规则的
+    # 首次越线时刻无损可判：段内首次跌破 θ 的 tick 必然是段内严格新低
     n_bars: int = 0
 
 
@@ -173,13 +178,17 @@ class BacktestEngine:
         res = EngineResult(exec_result=ExecResult())
         prev_ts: int | None = None
 
+        min_eq_since_row = None   # 上一条 account 行以来的 equity 下包络水位
+
         def account_append(ts: int, bal: int, eq: int, fills: int, pos_n: int) -> None:
             """同 ts 确定性合并：事件后状态覆盖，open fill 数累加。"""
+            nonlocal min_eq_since_row
             rows = res.account_rows
             if rows and rows[-1][0] == ts:
                 rows[-1] = (ts, bal, eq, rows[-1][3] + fills, pos_n)
             else:
                 rows.append((ts, bal, eq, fills, pos_n))
+            min_eq_since_row = eq
 
         # 事件检测基线（executor 已 reset）
         prev_opens = 0
@@ -238,6 +247,15 @@ class BacktestEngine:
                                opens_now - prev_opens, pos_n)
                 prev_opens, prev_realized, prev_pos_n = (
                     opens_now, realized_now, pos_n)
+            elif self.executor.positions:
+                # 分钟内 equity 严格新低行：无成交的 tick 若探出上一行
+                # 以来的新低必须落行——bar 行 + 事件行会漏掉分钟内探底
+                # 回升，真实 Breached 被判 Incomplete（M4 四审复现）。
+                # 段内首次跌破任意阈值的 tick 必然是段内严格新低，故
+                # 该压缩对下阈值判定无损；持平/回升的 tick 不落行
+                bal_m, eq_m = self._account_state_at_tick(tick)
+                if eq_m < min_eq_since_row:
+                    account_append(tick.ts_utc_ms, bal_m, eq_m, 0, pos_n)
 
         # 终态行：最后一个 tick 上的成交（如恰在末 tick 的平仓）必须反映
         # 在最终账户状态里——bar 收盘快照先于 tick 执行，会漏掉它
