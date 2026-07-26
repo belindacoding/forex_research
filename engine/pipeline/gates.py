@@ -108,6 +108,39 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
                 "数据/环境/种子已变，重跑 paranoid")
         extra["paranoid_evidence"] = ev["_verified_content_hash"]
     elif stage == "S5":
+        try:
+            adversary = load_verified_evidence(
+                runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,
+                stage="S5", kind="adversary",
+                hypothesis_id=hypothesis_id)
+        except EvidenceError as e:
+            raise GateRejected(
+                f"S5 run 前必须完成 adversary 审查: {e}") from e
+        if adversary.get("fatal_objection") is not False:
+            raise GateRejected(
+                "adversary 已提出成立的致命反驳——必须直接 rejected_s5，"
+                "不得解锁或读取 holdout")
+        from engine.pipeline.verdict import (_supporting_run_for_status,
+                                             run_artifact_hash)
+        try:
+            supporting = _supporting_run_for_status(
+                ledger, hypothesis_id, "s4")
+            if supporting.get("config_hash") != config_hash:
+                raise GateRejected(
+                    "S5 config_hash 必须与当前 s4 支撑 run 完全一致——"
+                    "holdout 解锁后不得换策略/成本/风险参数")
+            if adversary.get("source_run_id") != supporting.get("run_id"):
+                raise GateRejected(
+                    "adversary 报告未绑定当前 s4 的支撑 run")
+            source_dir = Path(runs_dir) / supporting["run_id"]
+            if run_artifact_hash(source_dir) != adversary.get(
+                    "source_artifact_hash"):
+                raise GateRejected(
+                    "adversary 审查后的 S4 source run 已被改动")
+        except GateRejected:
+            raise
+        except Exception as e:
+            raise GateRejected(f"adversary source 复验失败: {e}") from e
         row = ledger.holdout_unlock_entry(hypothesis_id)
         if row is None:
             raise GateRejected(
@@ -119,6 +152,7 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
                 f"{hypothesis_id} 的单次 holdout 使用权已由 "
                 f"trial {used['trial_id']!r} 消费——不得重复 S5")
         extra["holdout_unlock_ts"] = row.get("ts")
+        extra["adversary_evidence"] = adversary["_verified_content_hash"]
 
     return extra
 

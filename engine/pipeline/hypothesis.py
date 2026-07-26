@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +21,7 @@ from blake3 import blake3
 
 from engine.pipeline.state import STATUSES
 
-HYPOTHESIS_SCHEMA_VERSION = "hyp-1.2.0"  # S1 后冻结预注册语义面
+HYPOTHESIS_SCHEMA_VERSION = "hyp-1.3.0"  # 1.3: 机器可判定的 typed criteria
 
 KINDS = ("market_edge", "execution_diagnostic", "risk_control")
 
@@ -39,9 +40,28 @@ _SECTIONS_REQUIRED = {
     "risk_control": ("约束目标", "度量方式", "过约束的代价评估", "结论"),
 }
 
-# market_edge 预注册判定标准里必须出现的条目（§7.7 模板的六行）
-_PREREG_FIELDS = ("样本量下限", "显著性阈值", "参数搜索空间大小",
-                  "walk-forward 方案", "holdout 衰减允许值", "提前终止条件")
+# market_edge 的判定阈值必须使用下列严格格式。自然语言阈值无法被状态
+# 迁移工具可靠执行，等价于仍允许 evaluator 事后自由解释。
+_PREREG_FIELDS = (
+    "S2 每组样本量下限",
+    "S2 效应方向",
+    "S2 显著性阈值",
+    "S2 置换次数",
+    "S2 随机种子",
+    "S3 最少成交信号数",
+    "S3 悲观净期望下限（ticks，严格大于）",
+    "参数搜索空间大小",
+    "walk-forward 方案",
+    "S4 DSR 收益口径",
+    "S4 DSR 下限",
+    "S4 WFE 期望口径",
+    "S4 walk-forward efficiency 下限",
+    "S5 holdout 最少成交数",
+    "S5 holdout 衰减允许值",
+    "S6 联合通过率下限",
+    "S6 爆仓率上限",
+    "提前终止条件",
+)
 
 _ID_RE = re.compile(r"^H-\d{3,}$")
 _PLACEHOLDER_RE = re.compile(r"^\s*(<[^>]*>|TODO.*|待填.*)?\s*$", re.IGNORECASE)
@@ -107,6 +127,154 @@ def _section_filled(text: str) -> bool:
     return bool("".join(lines).strip())
 
 
+def _prereg_values(text: str) -> dict[str, str]:
+    """提取 ``- 字段：值``；重复字段 fail-closed，避免读到哪一条取决于
+    实现细节。"""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*-\s*(.+?)[：:]\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        name, value = m.groups()
+        if name in out:
+            raise HypothesisError(f"预注册判定标准重复条目: {name}")
+        out[name] = value
+    return out
+
+
+def _int_value(values: dict[str, str], name: str, *, minimum: int = 1) -> int:
+    raw = values[name]
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise HypothesisError(f"{name} 必须是整数，得到 {raw!r}")
+    value = int(raw)
+    if value < minimum:
+        raise HypothesisError(f"{name} 必须 ≥ {minimum}，得到 {value}")
+    return value
+
+
+def _float_value(values: dict[str, str], name: str, *,
+                 lo: float | None = None, hi: float | None = None,
+                 lo_open: bool = False) -> float:
+    raw = values[name]
+    try:
+        value = float(raw)
+    except ValueError as e:
+        raise HypothesisError(f"{name} 必须是数值，得到 {raw!r}") from e
+    if not math.isfinite(value):
+        raise HypothesisError(f"{name} 必须是有限数，得到 {raw!r}")
+    if lo is not None and (value <= lo if lo_open else value < lo):
+        op = ">" if lo_open else "≥"
+        raise HypothesisError(f"{name} 必须 {op} {lo}，得到 {value}")
+    if hi is not None and value > hi:
+        raise HypothesisError(f"{name} 必须 ≤ {hi}，得到 {value}")
+    return value
+
+
+def _walk_forward_plan(raw: str) -> dict:
+    """严格解析 ``scheme=anchored; folds=5; purge_ms=...;
+    embargo_trading_days=1``。purge 与 embargo 不再埋在自然语言里。"""
+    pairs: dict[str, str] = {}
+    for item in raw.split(";"):
+        key, sep, value = item.strip().partition("=")
+        if not sep or not key or not value or key in pairs:
+            raise HypothesisError(
+                "walk-forward 方案必须形如 "
+                "'scheme=anchored; folds=5; purge_ms=14400000; "
+                "embargo_trading_days=1'")
+        pairs[key] = value
+    required = {"scheme", "folds", "purge_ms", "embargo_trading_days"}
+    if set(pairs) != required:
+        raise HypothesisError(
+            f"walk-forward 方案字段必须恰为 {sorted(required)}，"
+            f"得到 {sorted(pairs)}")
+    if pairs["scheme"] not in ("anchored", "rolling"):
+        raise HypothesisError("walk-forward scheme 必须是 anchored|rolling")
+    try:
+        folds = int(pairs["folds"])
+        purge_ms = int(pairs["purge_ms"])
+        embargo = int(pairs["embargo_trading_days"])
+    except ValueError as e:
+        raise HypothesisError(
+            "walk-forward folds/purge_ms/embargo_trading_days 必须是整数") from e
+    if folds < 2 or purge_ms < 1 or embargo < 1:
+        raise HypothesisError(
+            "walk-forward 要求 folds≥2、purge_ms≥1、"
+            "embargo_trading_days≥1")
+    return {"scheme": pairs["scheme"], "folds": folds,
+            "purge_ms": purge_ms, "embargo_trading_days": embargo}
+
+
+def preregistered_criteria(path_or_hyp: Path | Hypothesis) -> dict:
+    """返回 evaluator 使用的规范 typed criteria。
+
+    该结构由 S1 冻结的 Markdown 严格解析而来，不接受 evaluator 另传阈值。
+    """
+    hyp = (path_or_hyp if isinstance(path_or_hyp, Hypothesis)
+           else parse_hypothesis(Path(path_or_hyp)))
+    values = _prereg_values(hyp.sections.get("预注册判定标准", ""))
+    missing = [name for name in _PREREG_FIELDS if name not in values]
+    if missing:
+        raise HypothesisError(f"预注册判定标准缺少条目: {missing}")
+    blank = [name for name in _PREREG_FIELDS
+             if not _section_filled(values[name])]
+    if blank:
+        raise HypothesisError(f"预注册判定标准条目未填写: {blank}")
+    direction = values["S2 效应方向"]
+    if direction not in ("positive", "negative"):
+        raise HypothesisError("S2 效应方向必须是 positive|negative")
+    pessimistic_floor = _float_value(
+        values, "S3 悲观净期望下限（ticks，严格大于）", lo=0.0)
+    s2_seed = _int_value(values, "S2 随机种子", minimum=0)
+    if s2_seed >= 2 ** 32:
+        raise HypothesisError("S2 随机种子必须在 uint32 值域 [0,2^32)")
+    if values["S4 DSR 收益口径"] != "daily_utc_balance_return":
+        raise HypothesisError(
+            "S4 DSR 收益口径当前只支持 daily_utc_balance_return")
+    if values["S4 WFE 期望口径"] != "mean_trade_pnl_micro_usd":
+        raise HypothesisError(
+            "S4 WFE 期望口径当前只支持 mean_trade_pnl_micro_usd")
+    return {
+        "s2": {
+            "min_samples_per_group": _int_value(
+                values, "S2 每组样本量下限"),
+            "direction": direction,
+            "max_p_value": _float_value(
+                values, "S2 显著性阈值", lo=0.0, hi=1.0, lo_open=True),
+            "n_permutations": _int_value(
+                values, "S2 置换次数", minimum=200),
+            "seed": s2_seed,
+        },
+        "s3": {
+            "min_filled_signals": _int_value(
+                values, "S3 最少成交信号数"),
+            "min_net_expectation_ticks_exclusive": pessimistic_floor,
+        },
+        "search_space_size": _int_value(values, "参数搜索空间大小"),
+        "walk_forward": _walk_forward_plan(values["walk-forward 方案"]),
+        "s4": {
+            "dsr_return_basis": values["S4 DSR 收益口径"],
+            "min_dsr": _float_value(
+                values, "S4 DSR 下限", lo=0.0, hi=1.0, lo_open=True),
+            "wfe_expectation_basis": values["S4 WFE 期望口径"],
+            "min_wfe": _float_value(
+                values, "S4 walk-forward efficiency 下限", lo=0.0),
+        },
+        "s5": {
+            "min_holdout_trades": _int_value(
+                values, "S5 holdout 最少成交数"),
+            "max_decay": _float_value(
+                values, "S5 holdout 衰减允许值", lo=0.0, hi=1.0),
+        },
+        "s6": {
+            "min_joint_pass_rate": _float_value(
+                values, "S6 联合通过率下限", lo=0.0, hi=1.0),
+            "max_breach_rate": _float_value(
+                values, "S6 爆仓率上限", lo=0.0, hi=1.0),
+        },
+        "early_stop": values["提前终止条件"],
+    }
+
+
 def preregistration_hash(path: Path) -> str:
     """预注册不可变语义面的规范哈希。
 
@@ -164,21 +332,11 @@ def validate_hypothesis(path: Path, repo_root: Path | None = None) -> Hypothesis
 
     if kind == "market_edge":
         # 「谁在亏钱」是 market_edge 的准入条件——空/占位符已在上面判负；
-        # 预注册判定标准必须包含六个预注册条目
-        prereg = hyp.sections.get("预注册判定标准", "")
-        for f_name in _PREREG_FIELDS:
-            matched_value = None
-            for line in prereg.splitlines():
-                if f_name not in line:
-                    continue
-                m = re.search(r"[：:]\s*(.*?)\s*$", line)
-                if m:
-                    matched_value = m.group(1)
-                    break
-            if matched_value is None:
-                problems.append(f"预注册判定标准缺少条目: {f_name}")
-            elif not _section_filled(matched_value):
-                problems.append(f"预注册判定标准条目未填写: {f_name}")
+        # 预注册判定标准必须能完整解析为 evaluator 使用的 typed criteria。
+        try:
+            preregistered_criteria(hyp)
+        except HypothesisError as e:
+            problems.append(str(e))
         breaks = front.get("applicable_breaks")
         if not isinstance(breaks, list) or not breaks:
             problems.append("applicable_breaks 必须是非空列表"
@@ -233,11 +391,23 @@ applicable_breaks: []   # 必填：声明适用的 regime break（registry 中�
 <若假设为真，数据必须呈现什么；呈现什么则假设被证伪。>
 
 ## 预注册判定标准
-- 样本量下限：
-- 显著性阈值（含多重检验修正后）：
+- S2 每组样本量下限：
+- S2 效应方向：<positive|negative>
+- S2 显著性阈值：
+- S2 置换次数：<至少 200>
+- S2 随机种子：<uint32>
+- S3 最少成交信号数：
+- S3 悲观净期望下限（ticks，严格大于）：0
 - 参数搜索空间大小：
-- walk-forward 方案（anchored/rolling、purge、embargo）：
-- holdout 衰减允许值：
+- walk-forward 方案：<scheme=anchored; folds=5; purge_ms=14400000; embargo_trading_days=1>
+- S4 DSR 收益口径：daily_utc_balance_return
+- S4 DSR 下限：0.95
+- S4 WFE 期望口径：mean_trade_pnl_micro_usd
+- S4 walk-forward efficiency 下限：
+- S5 holdout 最少成交数：
+- S5 holdout 衰减允许值：
+- S6 联合通过率下限：
+- S6 爆仓率上限：
 - 提前终止条件：
 
 ## 结构断点检验

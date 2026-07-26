@@ -1,4 +1,4 @@
-"""M5：run 协议阶段闸门（run-1.8.0）——状态机查询、阶段前置证据、
+"""M5：run 协议阶段闸门（run-1.9.0）——状态机查询、阶段前置证据、
 holdout 分区锁。每条新机制都配拒绝路径（验收要求）。"""
 
 import json
@@ -10,9 +10,10 @@ from blake3 import blake3
 from engine.backtest.run import RunRejected, config_hash, start_run
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import evidence_path
+from engine.pipeline.evidence import EvidenceError, write_evidence
 
 from helpers_m5 import (expected_run_id, git_repo, head_sha,
-                        seed_paranoid_evidence, seed_status,
+                        seed_adversary_evidence, seed_paranoid_evidence, seed_status,
                         seed_vector_evidence)
 
 CFG = {"strategy": "ref", "param": 1.5}
@@ -55,9 +56,9 @@ def test_non_run_stage_rejected_by_state_machine(tmp_path):
     repo = git_repo(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     seed_status(led, "H-001", "s5")
-    _register(led, stage="S6")
+    _register(led, stage="S7")
     with pytest.raises(RunRejected, match="不产生 run 产物"):
-        _start(repo, tmp_path / "runs", led, stage="S6")
+        _start(repo, tmp_path / "runs", led, stage="S7")
 
 
 # ---------- S3：向量化筛选证据 ----------
@@ -207,8 +208,10 @@ def test_s4_paranoid_bound_to_exact_data_and_seed_identity(tmp_path):
 def test_s5_requires_holdout_unlock_and_meta_reference(tmp_path):
     repo = git_repo(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    seed_status(led, "H-001", "s4")
+    seed_status(
+        led, "H-001", "s4", support_config_hash=config_hash(CFG))
     _register(led, stage="S5")
+    seed_adversary_evidence(led, tmp_path / "runs", "T-1", "H-001")
     with pytest.raises(RunRejected, match="holdout 解锁"):
         _start(repo, tmp_path / "runs", led, stage="S5")
     led.unlock_holdout("H-001")
@@ -220,14 +223,19 @@ def test_s5_requires_holdout_unlock_and_meta_reference(tmp_path):
 def test_s5_holdout_use_is_consumed_by_first_attempt(tmp_path):
     repo = git_repo(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    seed_status(led, "H-001", "s4")
+    seed_status(
+        led, "H-001", "s4", support_config_hash=config_hash(CFG))
     _register(led, trial="T-first", stage="S5")
+    seed_adversary_evidence(
+        led, tmp_path / "runs", "T-first", "H-001")
     led.unlock_holdout("H-001")
     first = _start(repo, tmp_path / "runs", led, trial_id="T-first",
                    stage="S5")
     first.__exit__(RuntimeError, RuntimeError("failed after unlock"), None)
 
     _register(led, trial="T-second", stage="S5")
+    seed_adversary_evidence(
+        led, tmp_path / "runs", "T-second", "H-001")
     with pytest.raises(RunRejected, match="使用权已.*消费|不得重复 S5"):
         _start(repo, tmp_path / "runs", led, trial_id="T-second",
                stage="S5")
@@ -273,8 +281,10 @@ def test_locked_partition_rejected_outside_s5(tmp_path):
 def test_locked_partition_allowed_in_unlocked_s5(tmp_path):
     repo, part, _ = _repo_with_holdout_manifest(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    seed_status(led, "H-001", "s4")
+    seed_status(
+        led, "H-001", "s4", support_config_hash=config_hash(CFG))
     _register(led, stage="S5")
+    seed_adversary_evidence(led, tmp_path / "runs", "T-1", "H-001")
     led.unlock_holdout("H-001")
     ctx = _start(repo, tmp_path / "runs", led, stage="S5",
                  partitions_read=[part])
@@ -287,12 +297,45 @@ def test_s5_rejects_in_sample_or_mixed_tick_windows(tmp_path):
             ("is", [old], "必须读取.*holdout"),
             ("mixed", [old, holdout], "只能来自 holdout")):
         led = TrialLedger(tmp_path / f"ledger-{suffix}" / "trials.jsonl")
-        seed_status(led, "H-001", "s4")
+        seed_status(
+            led, "H-001", "s4", support_config_hash=config_hash(CFG))
         _register(led, stage="S5")
+        seed_adversary_evidence(
+            led, tmp_path / f"runs-{suffix}", "T-1", "H-001")
         led.unlock_holdout("H-001")
         with pytest.raises(RunRejected, match=message):
             _start(repo, tmp_path / f"runs-{suffix}", led, stage="S5",
                    partitions_read=parts)
+
+
+def test_fatal_adversary_blocks_s5_without_consuming_holdout(tmp_path):
+    repo = git_repo(tmp_path)
+    runs = tmp_path / "runs"
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(
+        led, "H-001", "s4", support_config_hash=config_hash(CFG))
+    _register(led, stage="S5")
+    seed_adversary_evidence(
+        led, runs, "T-1", "H-001", fatal=True)
+    with pytest.raises(RunRejected, match="致命反驳"):
+        _start(repo, runs, led, stage="S5")
+    assert led.holdout_use_entry("H-001") is None
+    assert led.latest("T-1")["status"] == "registered"
+
+
+def test_s5_cannot_change_config_from_s4_on_holdout(tmp_path):
+    repo = git_repo(tmp_path)
+    runs = tmp_path / "runs"
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(
+        led, "H-001", "s4",
+        support_config_hash=config_hash({"strategy": "other"}))
+    _register(led, stage="S5")
+    seed_adversary_evidence(led, runs, "T-1", "H-001")
+    led.unlock_holdout("H-001")
+    with pytest.raises(RunRejected, match="config_hash.*完全一致"):
+        _start(repo, runs, led, stage="S5")
+    assert led.holdout_use_entry("H-001") is None
 
 
 # ---------- 证据文件缺失 ----------
@@ -308,3 +351,12 @@ def test_evidence_ledger_row_without_file_rejected(tmp_path):
     with pytest.raises(RunRejected, match="证据文件缺失"):
         _start(repo, runs, led)
     assert not evidence_path(runs, "H-001", "vector_screen", "T-1").exists()
+
+
+def test_evidence_path_rejects_identifier_traversal(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    with pytest.raises(EvidenceError, match="不安全路径"):
+        write_evidence(
+            runs_dir=tmp_path / "runs", ledger=led,
+            trial_id="../../escape", hypothesis_id="H-001",
+            stage="S3", kind="vector_screen", payload={})

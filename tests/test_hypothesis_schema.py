@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from engine.pipeline.hypothesis import (HypothesisError, parse_hypothesis,
+                                        preregistered_criteria,
                                         render_template, validate_hypothesis)
 
 REPO = Path(__file__).resolve().parents[1]
@@ -26,12 +27,28 @@ def _filled_market_edge(hid="H-201") -> str:
                     ("<若假设为真，数据必须呈现什么；呈现什么则假设被证伪。>", "内容 B"),
                     ("<针对 applicable_breaks 中每个断点的前后对比方案。>", "断点前后对比。")):
         t = t.replace(ph, txt)
-    t = t.replace("- 样本量下限：", "- 样本量下限：500")
-    t = t.replace("- 显著性阈值（含多重检验修正后）：", "- 显著性阈值（含多重检验修正后）：0.01")
+    t = t.replace("- S2 每组样本量下限：", "- S2 每组样本量下限：500")
+    t = t.replace("- S2 效应方向：<positive|negative>",
+                  "- S2 效应方向：positive")
+    t = t.replace("- S2 显著性阈值：", "- S2 显著性阈值：0.01")
+    t = t.replace("- S2 置换次数：<至少 200>", "- S2 置换次数：500")
+    t = t.replace("- S2 随机种子：<uint32>", "- S2 随机种子：42")
+    t = t.replace("- S3 最少成交信号数：", "- S3 最少成交信号数：100")
     t = t.replace("- 参数搜索空间大小：", "- 参数搜索空间大小：4")
-    t = t.replace("- walk-forward 方案（anchored/rolling、purge、embargo）：",
-                  "- walk-forward 方案（anchored/rolling、purge、embargo）：anchored")
-    t = t.replace("- holdout 衰减允许值：", "- holdout 衰减允许值：50%")
+    t = t.replace(
+        "- walk-forward 方案：<scheme=anchored; folds=5; "
+        "purge_ms=14400000; embargo_trading_days=1>",
+        "- walk-forward 方案：scheme=anchored; folds=5; "
+        "purge_ms=14400000; embargo_trading_days=1")
+    t = t.replace("- S4 walk-forward efficiency 下限：",
+                  "- S4 walk-forward efficiency 下限：0.5")
+    t = t.replace("- S5 holdout 最少成交数：",
+                  "- S5 holdout 最少成交数：30")
+    t = t.replace("- S5 holdout 衰减允许值：",
+                  "- S5 holdout 衰减允许值：0.5")
+    t = t.replace("- S6 联合通过率下限：",
+                  "- S6 联合通过率下限：0.1")
+    t = t.replace("- S6 爆仓率上限：", "- S6 爆仓率上限：0.5")
     t = t.replace("- 提前终止条件：", "- 提前终止条件：n<下限即停")
     return t
 
@@ -47,6 +64,15 @@ def test_filled_market_edge_passes_with_registry_crosscheck(tmp_path):
     p = _write(tmp_path, "H-201", _filled_market_edge())
     hyp = validate_hypothesis(p, repo_root=REPO)   # 真 registry 交叉核验
     assert hyp.kind == "market_edge" and hyp.status == "backlog"
+    criteria = preregistered_criteria(hyp)
+    assert criteria["s2"] == {
+        "min_samples_per_group": 500,
+        "direction": "positive",
+        "max_p_value": 0.01,
+        "n_permutations": 500,
+        "seed": 42,
+    }
+    assert criteria["walk_forward"]["purge_ms"] == 14_400_000
 
 
 def test_who_loses_money_is_mandatory(tmp_path):
@@ -64,17 +90,30 @@ def test_unknown_regime_break_rejected(tmp_path):
 
 
 def test_prereg_fields_required(tmp_path):
-    text = _filled_market_edge().replace("- holdout 衰减允许值：50%", "")
+    text = _filled_market_edge().replace(
+        "- S5 holdout 衰减允许值：0.5", "")
     p = _write(tmp_path, "H-201", text)
     with pytest.raises(HypothesisError, match="holdout 衰减允许值"):
         validate_hypothesis(p)
 
 
 def test_prereg_fields_cannot_be_blank(tmp_path):
-    text = _filled_market_edge().replace("- 样本量下限：500", "- 样本量下限：")
+    text = _filled_market_edge().replace(
+        "- S2 每组样本量下限：500", "- S2 每组样本量下限：")
     p = _write(tmp_path, "H-201", text)
     with pytest.raises(HypothesisError, match="未填写.*样本量下限"):
         validate_hypothesis(p)
+
+
+def test_typed_prereg_rejects_ambiguous_or_out_of_range_values(tmp_path):
+    text = _filled_market_edge().replace(
+        "S2 显著性阈值：0.01", "S2 显著性阈值：百分之一")
+    with pytest.raises(HypothesisError, match="必须是数值"):
+        validate_hypothesis(_write(tmp_path, "H-201", text))
+    text2 = _filled_market_edge().replace(
+        "embargo_trading_days=1", "embargo_trading_days=0")
+    with pytest.raises(HypothesisError, match="embargo"):
+        validate_hypothesis(_write(tmp_path, "H-201", text2))
 
 
 def test_id_filename_mismatch_and_bad_status(tmp_path):

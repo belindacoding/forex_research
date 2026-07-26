@@ -182,13 +182,57 @@ class TrialLedger:
             for i, e in enumerate(entries)
         )
 
+    def completed_run_entry_since_current_state(
+            self, hypothesis_id: str, stage: str, *,
+            trial_id: str | None = None,
+            run_id: str | None = None) -> dict | None:
+        """返回当前状态建立后的匹配 completed 行；用于 verdict 把结论
+        精确绑定到一份 run，而不是“历史上某处有过同阶段产物”。"""
+        entries = self.entries()
+        boundary = -1
+        for i, e in enumerate(entries):
+            if (e["status"] == "transition"
+                    and e["hypothesis_id"] == hypothesis_id):
+                boundary = i
+        out = None
+        for i, e in enumerate(entries):
+            if (i <= boundary or e.get("status") != "completed"
+                    or e.get("hypothesis_id") != hypothesis_id
+                    or e.get("stage") != stage):
+                continue
+            if trial_id is not None and e.get("trial_id") != trial_id:
+                continue
+            if run_id is not None and e.get("run_id") != run_id:
+                continue
+            out = e
+        return out
+
+    def verdict_entry_since_current_state(
+            self, hypothesis_id: str, stage: str) -> dict | None:
+        """当前状态建立后的最新 typed verdict ledger 行。"""
+        entries = self.entries()
+        boundary = -1
+        for i, e in enumerate(entries):
+            if (e["status"] == "transition"
+                    and e["hypothesis_id"] == hypothesis_id):
+                boundary = i
+        out = None
+        for i, e in enumerate(entries):
+            if (i > boundary and e.get("status") == "evidence"
+                    and e.get("hypothesis_id") == hypothesis_id
+                    and e.get("stage") == stage
+                    and e.get("evidence_kind") == "verdict"):
+                out = e
+        return out
+
     def record_transition(self, hypothesis_id: str, to_status: str,
                           doc_hash: str,
                           prereg_hash: str | None = None) -> dict:
         """登记一次状态迁移（锁内验证合法性 + 阶段 run 佐证）。
         doc_hash = 迁移时 hypothesis 文件内容的 blake3（镜像溯源）。"""
         from engine.pipeline.state import (STATUS_NEEDS_COMPLETED_RUN,
-                                           check_transition)
+                                           check_transition,
+                                           verdict_stage_for_transition)
 
         def _check(led: "TrialLedger") -> None:
             current = led.pipeline_status(hypothesis_id) or "backlog"
@@ -204,11 +248,46 @@ class TrialLedger:
                 if frozen is not None and prereg_hash != frozen:
                     raise LedgerError(
                         f"{hypothesis_id} 当前预注册哈希与 S1 冻结值不符")
+            verdict_stage = verdict_stage_for_transition(current, to_status)
+            verdict = None
+            bindings: dict = {}
+            if verdict_stage is not None:
+                verdict = led.verdict_entry_since_current_state(
+                    hypothesis_id, verdict_stage)
+                if verdict is None:
+                    raise LedgerError(
+                        f"迁移 {hypothesis_id} {current!r} → {to_status!r} "
+                        f"需要当前状态建立后的 {verdict_stage} typed verdict")
+                bindings = verdict.get("evidence_bindings") or {}
+                if (bindings.get("current_status") != current
+                        or bindings.get("target_status") != to_status
+                        or bindings.get("prereg_hash") != prereg_hash):
+                    raise LedgerError(
+                        f"{verdict_stage} verdict 与当前状态/目标/prereg 不匹配")
+
             need_stage = STATUS_NEEDS_COMPLETED_RUN.get(to_status)
             # s5→s3 是“带新风险配置回到 S4 待重跑”的控制回退，不是再次
             # 宣称 S3 刚通过；其后的 s3→s4 才必须看到回退之后的新 S4 run。
             is_control_reset = current == "s5" and to_status == "s3"
+            # S5 adversary 已成立致命反驳时，必须在查看 holdout 前直接拒绝；
+            # 此路径由 verdict 明确标记，不强迫先烧掉单次 S5 使用权。
+            adversary_reject = (
+                current == "s4" and to_status == "rejected_s5"
+                and bindings.get("reason_code") == "adversary_fatal"
+                and bindings.get("requires_completed_run") is False)
+            if bindings.get("requires_completed_run") is True:
+                source_stage = verdict_stage
+                source_trial = bindings.get("source_trial_id")
+                source_run = bindings.get("source_run_id")
+                if (not source_trial or not source_run
+                        or led.completed_run_entry_since_current_state(
+                            hypothesis_id, source_stage,
+                            trial_id=source_trial, run_id=source_run) is None):
+                    raise LedgerError(
+                        f"{verdict_stage} verdict 引用的 source completed run "
+                        "不在当前状态之后或身份不匹配")
             if (need_stage and not is_control_reset
+                    and not adversary_reject
                     and not led.completed_run_since_current_state(
                         hypothesis_id, need_stage)):
                 raise LedgerError(
@@ -278,7 +357,8 @@ class TrialLedger:
 
     def record_evidence(self, *, trial_id: str, hypothesis_id: str,
                         stage: str, kind: str, path: str,
-                        content_hash: str) -> dict:
+                        content_hash: str,
+                        bindings: dict | None = None) -> dict:
         """证据工件登记：config_hash = 工件内容 blake3。闸门核验时重算
         文件哈希对照本行——事后改写证据文件必被检出。同一 trial/kind
         只允许一次证据尝试；换参数或重跑必须新登记 trial，防止只保留
@@ -288,12 +368,64 @@ class TrialLedger:
                 raise LedgerError(
                     f"trial {trial_id!r} 已有 {stage}/{kind} 证据——"
                     "同一登记不得重复试验；请使用新 trial_id")
+            if kind == "verdict":
+                b = bindings or {}
+                required = {
+                    "current_status", "target_status", "prereg_hash",
+                    "outcome", "requires_completed_run",
+                }
+                missing = required - set(b)
+                if missing:
+                    raise LedgerError(
+                        f"typed verdict bindings 缺字段: {sorted(missing)}")
+                current = led.pipeline_status(hypothesis_id)
+                if current != b["current_status"]:
+                    raise LedgerError(
+                        f"verdict 计算时状态已变化: {current!r} "
+                        f"!= {b['current_status']!r}")
+                frozen = led.preregistration_hash(hypothesis_id)
+                if not frozen or b["prereg_hash"] != frozen:
+                    raise LedgerError("verdict 未绑定 S1 冻结的 prereg_hash")
+                from engine.pipeline.state import (check_transition,
+                                                    verdict_stage_for_transition)
+                try:
+                    check_transition(current, b["target_status"])
+                except Exception as e:
+                    raise LedgerError(str(e)) from e
+                if verdict_stage_for_transition(
+                        current, b["target_status"]) != stage:
+                    raise LedgerError(
+                        f"verdict stage {stage} 与迁移 "
+                        f"{current}→{b['target_status']} 不匹配")
+                expected = {
+                    "pass": f"s{stage[1:]}",
+                    "reject": f"rejected_s{stage[1:]}",
+                    "inconclusive": "inconclusive",
+                    "revise": "s3",
+                }.get(b["outcome"])
+                if expected != b["target_status"]:
+                    raise LedgerError(
+                        f"verdict outcome={b['outcome']!r} 应迁移到 "
+                        f"{expected!r}，不是 {b['target_status']!r}")
+                if stage in ("S2", "S3", "S4") and (
+                        b["requires_completed_run"] is not True):
+                    raise LedgerError(
+                        f"{stage} verdict 必须绑定 completed run")
+                if stage == "S5" and b["requires_completed_run"] is False:
+                    if (b["outcome"] != "reject"
+                            or b.get("reason_code") != "adversary_fatal"):
+                        raise LedgerError(
+                            "S5 仅 adversary_fatal 拒绝可不消费 holdout run")
+                if stage == "S6" and b["requires_completed_run"] is not True:
+                    raise LedgerError("S6 verdict 必须绑定 completed challenge run")
 
-        return self.append_checked(
-            {"trial_id": f"evidence:{kind}:{trial_id}",
-             "hypothesis_id": hypothesis_id, "stage": stage,
-             "config_hash": content_hash, "status": "evidence",
-             "evidence_kind": kind, "evidence_path": path}, _check)
+        entry = {"trial_id": f"evidence:{kind}:{trial_id}",
+                 "hypothesis_id": hypothesis_id, "stage": stage,
+                 "config_hash": content_hash, "status": "evidence",
+                 "evidence_kind": kind, "evidence_path": path}
+        if bindings is not None:
+            entry["evidence_bindings"] = bindings
+        return self.append_checked(entry, _check)
 
     def evidence_entry(self, trial_id: str, stage: str, kind: str) -> dict | None:
         """该 trial 在该阶段的证据行（写入层保证至多一条）。"""

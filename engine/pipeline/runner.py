@@ -230,6 +230,10 @@ def run_stage(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     报告已作为证据落盘）；S3/S5 直接进 run 协议（各自闸门在 start_run
     内强制）。返回 run_id。"""
     seeds = seeds or {}
+    if stage not in ("S3", "S4", "S5"):
+        raise RunRejected(
+            f"统一 backtest runner 只接受 S3/S4/S5，得到 {stage!r}；"
+            "S2 用 screen，S6 用 challenge")
     if stage == "S4":
         # standalone `crucible paranoid` 已产生的唯一证据可直接交给
         # start_run 复验；不存在时才自动执行，禁止同 trial 重复“试到通过”。

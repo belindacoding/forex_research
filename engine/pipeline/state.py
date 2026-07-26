@@ -13,7 +13,7 @@ status == s(x-1) 时。run 协议的 stage 白名单因此不再是字符串集�
 
 from __future__ import annotations
 
-PIPELINE_VERSION = "pipe-1.3.0"  # 1.3.0: S1 后冻结预注册语义面
+PIPELINE_VERSION = "pipe-1.4.0"  # 1.4.0: S2-S6 迁移必须有 typed verdict
 
 # 全部合法状态
 STATUSES = frozenset({
@@ -56,13 +56,14 @@ LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
 
 # run 协议可产生产物的阶段 → 准入所需的当前状态。
 # S2 = screen 产物（kind: screen），S3/S4/S5 = 回测产物。
-# S6（MonteCarloChallenge）与 S7（parity）不经 start_run 产生产物，
-# 分别随 /challenge 工具与 M6 交付。
+# S6 由 challenge runner 经同一 start_run 原子协议产生产物；S7 parity
+# 随 M6 交付。
 RUN_STAGE_REQUIRED_STATUS: dict[str, str] = {
     "S2": "s1",
     "S3": "s2",
     "S4": "s3",
     "S5": "s4",
+    "S6": "s5",
 }
 
 # 迁移到「阶段通过/拒绝」状态时，必须有该阶段的 completed run 佐证
@@ -72,7 +73,29 @@ STATUS_NEEDS_COMPLETED_RUN: dict[str, str] = {
     "s3": "S3", "rejected_s3": "S3",
     "s4": "S4", "rejected_s4": "S4",
     "s5": "S5", "rejected_s5": "S5",
+    "s6": "S6", "rejected_s6": "S6",
 }
+
+# 当前已通过状态 → 下一评估阶段。该映射用于把自然语言“晋级/拒绝/
+# inconclusive”收敛为同一份机器 verdict；s5→s3 的风险配置回退也属于
+# S6 评估结论，不是无条件控制跳转。
+VERDICT_STAGE_BY_CURRENT: dict[str, str] = {
+    "s1": "S2",
+    "s2": "S3",
+    "s3": "S4",
+    "s4": "S5",
+    "s5": "S6",
+}
+
+
+def verdict_stage_for_transition(current: str, target: str) -> str | None:
+    """若迁移属于 M5 的 S2–S6 评估面，返回必须引用的 verdict stage。"""
+    stage = VERDICT_STAGE_BY_CURRENT.get(current)
+    if stage is None:
+        return None
+    if target in LEGAL_TRANSITIONS[current]:
+        return stage
+    return None
 
 
 class IllegalTransition(Exception):

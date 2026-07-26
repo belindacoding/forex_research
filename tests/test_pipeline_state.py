@@ -10,7 +10,7 @@ from engine.pipeline.hypothesis import render_template
 from engine.pipeline.transitions import (TransitionError, sync_status_mirror,
                                          transition)
 
-from helpers_m5 import seed_status
+from helpers_m5 import seed_status, seed_typed_verdict
 
 
 # ---------- 状态机（纯逻辑） ----------
@@ -39,10 +39,11 @@ def test_run_stage_query():
     assert ps.run_stage_allowed("s2", "S3")
     assert ps.run_stage_allowed("s3", "S4")
     assert ps.run_stage_allowed("s4", "S5")
+    assert ps.run_stage_allowed("s5", "S6")
     assert not ps.run_stage_allowed("s1", "S3")
     assert not ps.run_stage_allowed(None, "S2")
     with pytest.raises(ps.IllegalTransition, match="不产生 run 产物"):
-        ps.run_stage_allowed("s5", "S6")
+        ps.run_stage_allowed("s6", "S7")
     with pytest.raises(ps.IllegalTransition):
         ps.required_status_for_stage("S8")
 
@@ -69,13 +70,18 @@ def test_record_transition_legality_and_run_evidence(tmp_path):
     # 跳级在 ledger 层拒绝
     with pytest.raises(LedgerError, match="非法迁移|不可跳级"):
         led.record_transition("H-101", "s3", "dochash", prereg_hash="pre")
-    # s1 → s2 需要 S2 completed run 佐证
-    with pytest.raises(LedgerError, match="completed run"):
+    # s1 → s2 先要求 typed verdict；仅有 run 也不能冒充达标结论。
+    with pytest.raises(LedgerError, match="typed verdict"):
         led.record_transition("H-101", "s2", "dochash", prereg_hash="pre")
     led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
                 "config_hash": "c", "status": "registered"})
     led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
                 "config_hash": "c", "status": "completed", "run_id": "r1"})
+    with pytest.raises(LedgerError, match="typed verdict"):
+        led.record_transition("H-101", "s2", "dochash", prereg_hash="pre")
+    seed_typed_verdict(
+        led, "H-101", "S2", "s2", source_trial_id="T-x",
+        source_run_id="r1")
     led.record_transition("H-101", "s2", "dochash", prereg_hash="pre")
     assert led.pipeline_status("H-101") == "s2"
 
@@ -88,15 +94,27 @@ def test_s5_reset_invalidates_old_stage_runs(tmp_path):
         led.append({"trial_id": f"T-{stage}", "hypothesis_id": "H-101",
                     "stage": stage, "config_hash": "c",
                     "status": "completed", "run_id": f"r-{stage}"})
+        seed_typed_verdict(
+            led, "H-101", stage, status, source_trial_id=f"T-{stage}",
+            source_run_id=f"r-{stage}")
         led.record_transition("H-101", status, "h", prereg_hash="pre")
 
+    led.append({"trial_id": "T-S6-revise", "hypothesis_id": "H-101",
+                "stage": "S6", "config_hash": "risk-revision",
+                "status": "completed", "run_id": "r-S6-revise"})
+    seed_typed_verdict(
+        led, "H-101", "S6", "s3", source_trial_id="T-S6-revise",
+        source_run_id="r-S6-revise")
     led.record_transition("H-101", "s3", "new-risk", prereg_hash="pre")
-    with pytest.raises(LedgerError, match="S4 completed run"):
+    with pytest.raises(LedgerError, match="typed verdict"):
         led.record_transition("H-101", "s4", "new-risk",
                               prereg_hash="pre")
     led.append({"trial_id": "T-S4-new", "hypothesis_id": "H-101",
                 "stage": "S4", "config_hash": "new",
                 "status": "completed", "run_id": "r-S4-new"})
+    seed_typed_verdict(
+        led, "H-101", "S4", "s4", source_trial_id="T-S4-new",
+        source_run_id="r-S4-new")
     led.record_transition("H-101", "s4", "new-risk", prereg_hash="pre")
 
 
@@ -140,12 +158,34 @@ def test_transition_writes_mirror_and_rejects_illegal(tmp_path, monkeypatch):
                     ("<若假设为真，数据必须呈现什么；呈现什么则假设被证伪。>", "定盘前 30 分钟收益均值显著非零。"),
                     ("<针对 applicable_breaks 中每个断点的前后对比方案。>", "2015-03-20 前后分段对比效应方向与幅度。")):
         filled = filled.replace(ph, txt)
-    filled = filled.replace("- 样本量下限：", "- 样本量下限：500")
-    filled = filled.replace("- 显著性阈值（含多重检验修正后）：", "- 显著性阈值（含多重检验修正后）：0.01")
+    filled = filled.replace("- S2 每组样本量下限：",
+                            "- S2 每组样本量下限：500")
+    filled = filled.replace("- S2 效应方向：<positive|negative>",
+                            "- S2 效应方向：positive")
+    filled = filled.replace("- S2 显著性阈值：",
+                            "- S2 显著性阈值：0.01")
+    filled = filled.replace("- S2 置换次数：<至少 200>",
+                            "- S2 置换次数：500")
+    filled = filled.replace("- S2 随机种子：<uint32>",
+                            "- S2 随机种子：42")
+    filled = filled.replace("- S3 最少成交信号数：",
+                            "- S3 最少成交信号数：100")
     filled = filled.replace("- 参数搜索空间大小：", "- 参数搜索空间大小：4")
-    filled = filled.replace("- walk-forward 方案（anchored/rolling、purge、embargo）：",
-                            "- walk-forward 方案（anchored/rolling、purge、embargo）：anchored/4h/1d")
-    filled = filled.replace("- holdout 衰减允许值：", "- holdout 衰减允许值：50%")
+    filled = filled.replace(
+        "- walk-forward 方案：<scheme=anchored; folds=5; "
+        "purge_ms=14400000; embargo_trading_days=1>",
+        "- walk-forward 方案：scheme=anchored; folds=5; "
+        "purge_ms=14400000; embargo_trading_days=1")
+    filled = filled.replace("- S4 walk-forward efficiency 下限：",
+                            "- S4 walk-forward efficiency 下限：0.5")
+    filled = filled.replace("- S5 holdout 最少成交数：",
+                            "- S5 holdout 最少成交数：30")
+    filled = filled.replace("- S5 holdout 衰减允许值：",
+                            "- S5 holdout 衰减允许值：0.5")
+    filled = filled.replace("- S6 联合通过率下限：",
+                            "- S6 联合通过率下限：0.1")
+    filled = filled.replace("- S6 爆仓率上限：",
+                            "- S6 爆仓率上限：0.5")
     filled = filled.replace("- 提前终止条件：", "- 提前终止条件：样本不足即停")
     p.write_text(filled, encoding="utf-8")
     row = transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
@@ -170,11 +210,17 @@ def test_transition_writes_mirror_and_rejects_illegal(tmp_path, monkeypatch):
     # 仍是合法可变镜像面。
     led.append({"trial_id": "T-s2", "hypothesis_id": "H-101", "stage": "S2",
                 "config_hash": "c", "status": "completed", "run_id": "r-s2"})
-    p.write_text(p.read_text().replace("样本量下限：500", "样本量下限：501"))
+    p.write_text(p.read_text().replace(
+        "S2 每组样本量下限：500", "S2 每组样本量下限：501"))
     with pytest.raises(TransitionError, match="预注册内容在 S1 后被改动"):
         transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
                    to_status="s2")
-    p.write_text(p.read_text().replace("样本量下限：501", "样本量下限：500"))
+    p.write_text(p.read_text().replace(
+        "S2 每组样本量下限：501", "S2 每组样本量下限：500"))
+    seed_typed_verdict(
+        led, "H-101", "S2", "s2", source_trial_id="T-s2",
+        source_run_id="r-s2", prereg_hash=led.preregistration_hash("H-101"),
+        runs_dir=repo / "runs")
     transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
                to_status="s2")
     p.write_text(p.read_text().replace(

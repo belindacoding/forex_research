@@ -117,7 +117,7 @@ def _register(led: TrialLedger, trial="T-1", cfg=CFG) -> None:
 
 
 def _ledger(tmp_path: Path) -> TrialLedger:
-    """M5 契约同步（run-1.8.0）：S3 run 需要 hypothesis 状态 s2 +
+    """M5 契约同步（run-1.9.0）：S3 run 需要 hypothesis 状态 s2 +
     同 trial 向量化筛选证据（m5-backlog 1）——夹具随契约播种前置。"""
     from helpers_m5 import seed_status, seed_vector_evidence
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")

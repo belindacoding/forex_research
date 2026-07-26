@@ -39,7 +39,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.fills import FILL_MODEL_VERSION
 from engine.ledger import LedgerError, TrialLedger
 
-RUN_PROTOCOL_VERSION = "run-1.8.0"   # 1.8.0: tick 分区必须匹配 config.symbol
+RUN_PROTOCOL_VERSION = "run-1.9.0"   # 1.9.0: S5 adversary + typed verdict 迁移
+                                      # 1.8.0: tick 分区必须匹配 config.symbol
                                       # 1.7.0: S5 必须使用非空纯 holdout tick 集
                                       # 1.6.0: 证据先登记且单次；S5 holdout
                                       # 使用权在 ledger 锁内原子消费
@@ -56,10 +57,15 @@ REQUIRED_ARTIFACTS = ("config.yaml", "metrics.json", "decisions.parquet",
                       "trades.parquet", "equity.parquet",
                       "account_events.parquet")
 REQUIRED_ARTIFACTS_SCREEN = ("config.yaml", "metrics.json", "screen.parquet")
+REQUIRED_ARTIFACTS_CHALLENGE = ("config.yaml", "metrics.json", "challenge.json")
 
 
 def required_artifacts_for(stage: str) -> tuple[str, ...]:
-    return REQUIRED_ARTIFACTS_SCREEN if stage == "S2" else REQUIRED_ARTIFACTS
+    if stage == "S2":
+        return REQUIRED_ARTIFACTS_SCREEN
+    if stage == "S6":
+        return REQUIRED_ARTIFACTS_CHALLENGE
+    return REQUIRED_ARTIFACTS
 
 _GATE = object()   # RunContext 的私有构造令牌：只有 start_run 持有
 
@@ -382,6 +388,24 @@ class RunContext:
         metrics 必含关键键；account_events 另验非空、无 null、严格时序
         与开局基准行契约。S2 screen 产物走独立校验（无交易模拟，§4）。"""
         import polars as pl
+
+        if self.meta["stage"] == "S6":
+            for name in REQUIRED_ARTIFACTS_CHALLENGE:
+                p = self.tmp_dir / name
+                try:
+                    doc = json.loads(p.read_text())
+                    if name == "metrics.json":
+                        need = {"joint_pass_rate", "max_breach_rate",
+                                "risk_frequency_config"}
+                        if not need <= set(doc):
+                            raise ValueError(
+                                f"S6 metrics 缺关键键: {need - set(doc)}")
+                    elif name == "challenge.json":
+                        if "phases" not in doc or "joint_pass_rate" not in doc:
+                            raise ValueError("challenge report 缺 phases/joint_pass_rate")
+                except Exception as e:
+                    raise RunRejected(f"产物 {name} 校验失败: {e}") from e
+            return
 
         if self.meta["stage"] == "S2":
             for name in REQUIRED_ARTIFACTS_SCREEN:

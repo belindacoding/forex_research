@@ -43,12 +43,15 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
     检查只约束正规 API——绕过 API 直接 append 的非法行在这里被 CI 兜底）：
     transition 序列必须逐条合法（不可跳级）；holdout_unlocked 每
     hypothesis 至多一条。"""
-    from engine.pipeline.state import IllegalTransition, check_transition
+    from engine.pipeline.state import (IllegalTransition, check_transition,
+                                       verdict_stage_for_transition)
 
     from engine.pipeline.state import STATUS_NEEDS_COMPLETED_RUN
 
     cur: dict[str, str] = {}
     completed_since_transition: dict[str, set[str]] = {}
+    completed_rows_since_transition: dict[str, set[tuple[str, str, str]]] = {}
+    verdicts_since_transition: dict[str, dict[str, dict]] = {}
     unlocked: set[str] = set()
     holdout_used: set[str] = set()
     evidence_seen: set[tuple[str, str, str, str]] = set()
@@ -57,6 +60,9 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
         if e["status"] == "completed":
             completed_since_transition.setdefault(
                 e["hypothesis_id"], set()).add(e["stage"])
+            completed_rows_since_transition.setdefault(
+                e["hypothesis_id"], set()).add(
+                    (e["stage"], e["trial_id"], e.get("run_id", "")))
         elif e["status"] == "running" and e["stage"] == "S5":
             h = e["hypothesis_id"]
             if cur.get(h) != "s4" or h not in unlocked:
@@ -84,13 +90,43 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
                     f"第 {i} 行：{h} 的 prereg_hash 与 S1 冻结值不符")
             need = STATUS_NEEDS_COMPLETED_RUN.get(e["stage"])
             is_control_reset = previous == "s5" and e["stage"] == "s3"
+            verdict_stage = verdict_stage_for_transition(previous, e["stage"])
+            bindings = {}
+            if verdict_stage is not None:
+                bindings = verdicts_since_transition.get(h, {}).get(
+                    verdict_stage) or {}
+                if not bindings:
+                    raise LedgerError(
+                        f"第 {i} 行：{h} 迁移到 {e['stage']} 缺 "
+                        f"{verdict_stage} typed verdict")
+                if (bindings.get("current_status") != previous
+                        or bindings.get("target_status") != e["stage"]
+                        or bindings.get("prereg_hash") != prereg):
+                    raise LedgerError(
+                        f"第 {i} 行：{h} 的 {verdict_stage} verdict "
+                        "与当前状态/目标/prereg 不匹配")
+                if bindings.get("requires_completed_run") is True:
+                    source = (verdict_stage,
+                              bindings.get("source_trial_id"),
+                              bindings.get("source_run_id"))
+                    if source not in completed_rows_since_transition.get(h, set()):
+                        raise LedgerError(
+                            f"第 {i} 行：{h} 的 {verdict_stage} verdict "
+                            "引用的 source completed run 不匹配")
+            adversary_reject = (
+                previous == "s4" and e["stage"] == "rejected_s5"
+                and bindings.get("reason_code") == "adversary_fatal"
+                and bindings.get("requires_completed_run") is False)
             if (need and not is_control_reset
+                    and not adversary_reject
                     and need not in completed_since_transition.get(h, set())):
                 raise LedgerError(
                     f"第 {i} 行：{h} 迁移到 {e['stage']} 缺少当前状态建立后"
                     f"的 {need} completed run")
             cur[h] = e["stage"]
             completed_since_transition[h] = set()
+            completed_rows_since_transition[h] = set()
+            verdicts_since_transition[h] = {}
         elif e["status"] == "holdout_unlocked":
             h = e["hypothesis_id"]
             if cur.get(h) != "s4":
@@ -109,6 +145,48 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
                 raise LedgerError(
                     f"第 {i} 行：同一 trial/stage/kind 重复登记证据")
             evidence_seen.add(key)
+            if e.get("evidence_kind") == "verdict":
+                h = e["hypothesis_id"]
+                bindings = e.get("evidence_bindings") or {}
+                required = {
+                    "current_status", "target_status", "prereg_hash",
+                    "outcome", "requires_completed_run",
+                }
+                if missing := required - set(bindings):
+                    raise LedgerError(
+                        f"第 {i} 行：verdict bindings 缺字段 {sorted(missing)}")
+                if bindings.get("current_status") != cur.get(h):
+                    raise LedgerError(
+                        f"第 {i} 行：verdict current_status 与流水线状态不符")
+                if bindings.get("prereg_hash") != prereg_hashes.get(h):
+                    raise LedgerError(
+                        f"第 {i} 行：verdict prereg_hash 与 S1 冻结值不符")
+                if verdict_stage_for_transition(
+                        cur.get(h, "backlog"),
+                        bindings.get("target_status", "")) != e["stage"]:
+                    raise LedgerError(
+                        f"第 {i} 行：verdict stage/target_status 不匹配")
+                expected = {
+                    "pass": f"s{e['stage'][1:]}",
+                    "reject": f"rejected_s{e['stage'][1:]}",
+                    "inconclusive": "inconclusive",
+                    "revise": "s3",
+                }.get(bindings.get("outcome"))
+                if expected != bindings.get("target_status"):
+                    raise LedgerError(
+                        f"第 {i} 行：verdict outcome/target_status 不匹配")
+                if e["stage"] in ("S2", "S3", "S4", "S6"):
+                    if bindings.get("requires_completed_run") is not True:
+                        raise LedgerError(
+                            f"第 {i} 行：{e['stage']} verdict 未绑定 completed run")
+                if (e["stage"] == "S5"
+                        and bindings.get("requires_completed_run") is False
+                        and (bindings.get("outcome") != "reject"
+                             or bindings.get("reason_code")
+                             != "adversary_fatal")):
+                    raise LedgerError(
+                        f"第 {i} 行：S5 无 run verdict 不是 adversary_fatal")
+                verdicts_since_transition.setdefault(h, {})[e["stage"]] = bindings
     if cur or unlocked:
         print(f"✓ 流水线行一致（{len(cur)} 个 hypothesis，"
               f"{len(unlocked)} 次 holdout 解锁）")

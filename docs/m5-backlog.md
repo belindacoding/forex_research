@@ -38,6 +38,21 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
       transition 行做合法性兜底（tools/ledger_anchor.py --verify-only）。
       S1 transition 同时固化排除 status/结论后的预注册语义哈希，后续
       改假设、阈值或结构断点方案会拒绝迁移，防止看完结果再改判据
+      ；`hyp-1.3.0` 把 S2–S6 的样本量、方向、显著性、悲观净期望、
+      DSR/WFE、holdout 衰减与 FTMO 概率阈值改成严格可解析格式。
+      S2–S6 迁移不再以“存在 completed run”代替“指标达标”，必须先由
+      `crucible evaluate` 从已完成 run/已登记证据生成哈希绑定的 typed
+      verdict；verdict 精确绑定当前状态、目标状态、S1 prereg_hash 与
+      source artifact，目标状态不可人工另选，source 事后改动会拒绝迁移。
+      CI anchor 同步校验 verdict 时序与 source completed run 身份
+      ；S4 的 DSR/WFE 由 `crucible stage-stats` 从 equity/trades 与
+      ledger family 重算（不接受策略手填），S6 的路径级 FTMO Monte
+      Carlo 由 `crucible challenge` 经同一 RunContext 原子协议生成
+      challenge run，风险/频率配置随 metrics 固化且支持 replay
+      ；S2 verdict 只认 `screen.parquet` 的标准逐观测
+      `cohort(treatment|control)/value` 列，样本数、效应与单侧置换 p 值
+      由 evaluator 重算，置换次数/种子随 S1 冻结，不信任 screen 代码
+      自报的 metrics
 
 ## 2. 统一策略 runner + paranoid 生产接入（铁律 2 全局要求）
 
@@ -49,6 +64,10 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
 - [x] `crucible run --stage S4` 自动前置 paranoid 检查，不通过拒绝运行
       ——`run_stage`；绕开 runner 直接 run_backtest 也被 S4 闸门拒
       （test_pipeline_runner.py::test_run_stage_s4_auto_paranoid_end_to_end）
+- [x] S5 holdout run 自动要求同 trial 的结构化 adversary 报告，且报告
+      必须绑定当前 s4 的支撑 run。若存在成立的致命反驳，流水线直接生成
+      `rejected_s5` verdict，禁止解锁/读取 holdout；无致命反驳才允许
+      消费单次 OOS 使用权
 - [x] **子进程隔离**：paranoid 重跑在独立进程执行，只经序列化通道收到
       截断数据，进程内禁读 data/（audit hook；polars/Rust 层读取由
       AST 契约检查兜住，OS 级沙箱属后续加固——能力边界已在

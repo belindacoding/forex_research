@@ -11,6 +11,10 @@
     uv run python -m engine.cli paranoid --config cfg.json ...      （S4 前置证据）
     uv run python -m engine.cli stage H-001 --to s1                 （状态迁移）
     uv run python -m engine.cli unlock-holdout H-001                （§8.3，仅一次）
+    uv run python -m engine.cli adversary --trial-id ... --source-run-id ...
+    uv run python -m engine.cli evaluate --stage S2 --trial-id ... --source-run-id ...
+    uv run python -m engine.cli stage-stats --trial-id ... --source-run-id ...
+    uv run python -m engine.cli challenge --config ... --trial-id ...
     uv run python -m engine.cli hypothesis new|validate ...
     uv run python -m engine.cli ledger-report H-001
     uv run python -m engine.cli replay <run_id> --verify
@@ -56,7 +60,12 @@ def _cmd_register(args) -> int:
     """trial 登记（铁律 4：包括中途放弃的尝试）。config 用与 run 相同的
     JSON——config_hash 由引擎计算，不接受口头哈希。"""
     raw = json.loads(Path(args.config).read_text())
-    cfg = (RunConfig(**raw) if args.stage != "S2" else _screen_cfg(raw))
+    if args.stage == "S2":
+        cfg = _screen_cfg(raw)
+    elif args.stage == "S6":
+        cfg = _challenge_cfg(raw)
+    else:
+        cfg = RunConfig(**raw)
     entry = _ledger().append({
         "trial_id": args.trial_id, "hypothesis_id": args.hypothesis_id,
         "stage": args.stage, "config_hash": config_hash(cfg.canonical()),
@@ -68,6 +77,23 @@ def _cmd_register(args) -> int:
 def _screen_cfg(raw: dict):
     from engine.pipeline.screen import ScreenConfig
     return ScreenConfig(**raw)
+
+
+def _challenge_cfg(raw: dict):
+    """S6 用户配置可省略 source_artifact_hash；register/challenge 都从
+    当前不可变 source run 推导，同一文件内容变化会令 config_hash 改变并
+    在消费登记时 fail-closed。run artifact 快照仍包含派生后的完整哈希。"""
+    from engine.pipeline.challenge import ChallengeRunConfig
+    from engine.pipeline.verdict import run_artifact_hash
+    normalized = dict(raw)
+    if "source_artifact_hash" not in normalized:
+        source = normalized.get("source_run_id")
+        if not isinstance(source, str):
+            raise ValueError(
+                "S6 config 必须给 source_run_id 才能推导 source hash")
+        normalized["source_artifact_hash"] = run_artifact_hash(
+            _repo_root() / "runs" / source)
+    return ChallengeRunConfig(**normalized)
 
 
 def _cmd_run(args) -> int:
@@ -144,6 +170,52 @@ def _cmd_stage(args) -> int:
 def _cmd_unlock_holdout(args) -> int:
     row = _ledger().unlock_holdout(args.hypothesis_id)
     print(f"{args.hypothesis_id} holdout 已解锁（仅此一次）: {row['ts']}")
+    return 0
+
+
+def _cmd_adversary(args) -> int:
+    from engine.pipeline.verdict import record_adversary_report
+    report = json.loads(Path(args.report).read_text())
+    path = record_adversary_report(
+        runs_dir=_repo_root() / "runs", ledger=_ledger(),
+        hypothesis_id=args.hypothesis_id, trial_id=args.trial_id,
+        source_run_id=args.source_run_id, report=report)
+    print(str(path))
+    return 0
+
+
+def _cmd_evaluate(args) -> int:
+    from engine.pipeline.verdict import evaluate_stage
+    verdict = evaluate_stage(
+        repo_root=_repo_root(), runs_dir=_repo_root() / "runs",
+        ledger=_ledger(), hypothesis_id=args.hypothesis_id,
+        stage=args.stage, trial_id=args.trial_id,
+        source_run_id=args.source_run_id)
+    print(json.dumps({
+        "evidence_path": verdict["evidence_path"],
+        "target_status": verdict["target_status"],
+    }, ensure_ascii=False))
+    return 0
+
+
+def _cmd_stage_stats(args) -> int:
+    from engine.pipeline.statistics import compute_s4_statistics
+    report = compute_s4_statistics(
+        repo_root=_repo_root(), runs_dir=_repo_root() / "runs",
+        ledger=_ledger(), hypothesis_id=args.hypothesis_id,
+        trial_id=args.trial_id, source_run_id=args.source_run_id)
+    print(report["evidence_path"])
+    return 0
+
+
+def _cmd_challenge(args) -> int:
+    from engine.pipeline.challenge import run_challenge
+    cfg = _challenge_cfg(json.loads(Path(args.config).read_text()))
+    run_id = run_challenge(
+        repo_root=_repo_root(), runs_dir=_repo_root() / "runs",
+        ledger=_ledger(), hypothesis_id=args.hypothesis_id,
+        trial_id=args.trial_id, config=cfg)
+    print(run_id)
     return 0
 
 
@@ -243,7 +315,17 @@ def _cmd_replay(args) -> int:
             {**metrics, "n_rows": table.height,
              "screen_version": SCREEN_VERSION}) + b"\n")
 
-    rerun = rerun_screen if meta["stage"] == "S2" else rerun_backtest
+    def rerun_challenge(tmp: Path) -> None:
+        from engine.pipeline.challenge import (ChallengeRunConfig,
+                                               write_challenge_artifacts)
+        cfg = ChallengeRunConfig(**raw_cfg)
+        write_challenge_artifacts(
+            repo_root=_repo_root(), runs_dir=runs_dir,
+            config=cfg, out_dir=tmp)
+
+    rerun = (rerun_screen if meta["stage"] == "S2"
+             else rerun_challenge if meta["stage"] == "S6"
+             else rerun_backtest)
     ledger = TrialLedger(_repo_root() / "ledger" / "trials.jsonl")
     report = replay_verify(runs_dir, args.run_id, rerun, ledger=ledger)
     print(json.dumps(report, ensure_ascii=False, indent=1))
@@ -308,6 +390,39 @@ def main(argv=None) -> int:
     u.add_argument("hypothesis_id")
     u.set_defaults(fn=_cmd_unlock_holdout)
 
+    a = sub.add_parser(
+        "adversary", help="登记绑定当前 S4 run 的结构化 adversary 报告")
+    a.add_argument("--hypothesis-id", required=True)
+    a.add_argument("--trial-id", required=True,
+                   help="已登记、待执行的 S5 trial")
+    a.add_argument("--source-run-id", required=True,
+                   help="当前 s4 状态的支撑 run")
+    a.add_argument("--report", required=True,
+                   help="JSON：fatal_objection(bool), findings(list[str])")
+    a.set_defaults(fn=_cmd_adversary)
+
+    ev = sub.add_parser(
+        "evaluate", help="从已完成产物计算并登记 typed verdict")
+    ev.add_argument("--hypothesis-id", required=True)
+    ev.add_argument("--stage", required=True,
+                    choices=["S2", "S3", "S4", "S5", "S6"])
+    ev.add_argument("--trial-id", required=True)
+    ev.add_argument("--source-run-id",
+                    help="S2-S5 source run；S6 从 challenge 证据读取")
+    ev.set_defaults(fn=_cmd_evaluate)
+
+    st = sub.add_parser(
+        "stage-stats", help="从 S4 run artifact 重算并登记 DSR/WFE")
+    st.add_argument("--hypothesis-id", required=True)
+    st.add_argument("--trial-id", required=True)
+    st.add_argument("--source-run-id", required=True)
+    st.set_defaults(fn=_cmd_stage_stats)
+
+    ch = sub.add_parser(
+        "challenge", help="S6：对当前 S5 source run 执行路径级 FTMO MC")
+    _add_trial_args(ch)
+    ch.set_defaults(fn=_cmd_challenge)
+
     h = sub.add_parser("hypothesis", help="hypothesis 模板/校验")
     h.add_argument("action", choices=["new", "validate"])
     h.add_argument("--kind")
@@ -335,10 +450,14 @@ def main(argv=None) -> int:
         print(f"✗ ledger: {e}", file=sys.stderr)
         return 1
     except Exception as e:
+        from engine.pipeline.evidence import EvidenceError
         from engine.pipeline.hypothesis import HypothesisError
         from engine.pipeline.state import IllegalTransition
+        from engine.pipeline.statistics import StageStatisticsError
         from engine.pipeline.transitions import TransitionError
-        if isinstance(e, (HypothesisError, IllegalTransition, TransitionError)):
+        from engine.pipeline.verdict import VerdictError
+        if isinstance(e, (EvidenceError, HypothesisError, IllegalTransition,
+                          StageStatisticsError, TransitionError, VerdictError)):
             print(f"✗ {e}", file=sys.stderr)
             return 1
         raise

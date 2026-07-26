@@ -1,6 +1,6 @@
 """M5 测试共用夹具：tmp git 仓库、流水线状态播种、证据播种、最小产物。
 
-新契约（run-1.8.0）下 start_run 需要：hypothesis 的 ledger 权威状态
+新契约（run-1.9.0）下 start_run 需要：hypothesis 的 ledger 权威状态
 允许该 stage + 阶段前置证据。测试经**引擎正规 API**播种这些前置
 （record_transition 走不了跳级——用直接 append 造既成事实是 ledger
 runtime 角色内的合法动作，等价于历史上按序完成过各阶段）。
@@ -44,11 +44,81 @@ def commit_all(repo: Path, msg: str = "wip") -> None:
                    capture_output=True)
 
 
-def seed_status(led: TrialLedger, hypothesis_id: str, status: str) -> None:
+def seed_status(led: TrialLedger, hypothesis_id: str, status: str, *,
+                support_config_hash: str = "-") -> None:
     """把 hypothesis 的 ledger 权威状态直接置为 status（测试播种）。"""
+    if status == "s4":
+        # S5 adversary 必须能追溯当前 s4 的支撑 run；正规历史中该 completed
+        # 行位于 s4 transition 之前，测试夹具也保持这一形状。
+        led.append({"trial_id": f"T-support-{hypothesis_id}-S4",
+                    "hypothesis_id": hypothesis_id, "stage": "S4",
+                    "config_hash": support_config_hash, "status": "completed",
+                    "run_id": f"r-support-{hypothesis_id}-S4"})
     led.append({"trial_id": f"pipeline:{hypothesis_id}",
                 "hypothesis_id": hypothesis_id, "stage": status,
                 "config_hash": "-", "status": "transition"})
+
+
+def seed_typed_verdict(
+        led: TrialLedger, hypothesis_id: str, stage: str, target_status: str,
+        *, source_trial_id: str, source_run_id: str,
+        prereg_hash: str = "pre", runs_dir: Path | None = None,
+        reason_code: str | None = None,
+        requires_completed_run: bool = True) -> None:
+    """经正规 evidence API 播种一份与 completed run 精确绑定的 verdict。"""
+    outcome = ("pass" if target_status == f"s{stage[1:]}"
+               else "inconclusive" if target_status == "inconclusive"
+               else "revise" if target_status == "s3" and stage == "S6"
+               else "reject")
+    bindings = {
+        "current_status": led.pipeline_status(hypothesis_id),
+        "target_status": target_status,
+        "prereg_hash": prereg_hash,
+        "outcome": outcome,
+        "requires_completed_run": requires_completed_run,
+        "source_trial_id": source_trial_id,
+        "source_run_id": source_run_id,
+        "source_artifact_hash": "artifact",
+        "reason_code": reason_code,
+    }
+    if runs_dir is None:
+        led.record_evidence(
+            trial_id=source_trial_id, hypothesis_id=hypothesis_id,
+            stage=stage, kind="verdict", path="dummy.json",
+            content_hash="verdict", bindings=bindings)
+        return
+    from engine.pipeline.evidence import write_evidence
+    from engine.pipeline.verdict import run_artifact_hash
+    source = Path(runs_dir) / source_run_id
+    source.mkdir(parents=True, exist_ok=True)
+    (source / "artifact.bin").write_bytes(b"test-artifact")
+    bindings["source_artifact_hash"] = run_artifact_hash(source)
+    write_evidence(
+        runs_dir=runs_dir, ledger=led, trial_id=source_trial_id,
+        hypothesis_id=hypothesis_id, stage=stage, kind="verdict",
+        payload=dict(bindings), ledger_bindings=bindings)
+
+
+def seed_adversary_evidence(
+        led: TrialLedger, runs_dir: Path, trial_id: str,
+        hypothesis_id: str, *, fatal: bool = False) -> None:
+    """为 S5 gate 播种绑定当前 s4 支撑 run 的 adversary 证据。"""
+    from engine.pipeline.evidence import write_evidence
+    from engine.pipeline.verdict import (_supporting_run_for_status,
+                                         run_artifact_hash)
+    supporting = _supporting_run_for_status(led, hypothesis_id, "s4")
+    source = Path(runs_dir) / supporting["run_id"]
+    source.mkdir(parents=True, exist_ok=True)
+    (source / "artifact.bin").write_bytes(b"s4-source")
+    write_evidence(
+        runs_dir=runs_dir, ledger=led, trial_id=trial_id,
+        hypothesis_id=hypothesis_id, stage="S5", kind="adversary",
+        payload={
+            "source_run_id": supporting["run_id"],
+            "source_artifact_hash": run_artifact_hash(source),
+            "fatal_objection": fatal,
+            "findings": ["fatal"] if fatal else [],
+        })
 
 
 def seed_vector_evidence(led: TrialLedger, runs_dir: Path, trial_id: str,

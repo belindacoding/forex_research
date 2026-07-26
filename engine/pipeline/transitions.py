@@ -19,7 +19,7 @@ from blake3 import blake3
 from engine.ledger import TrialLedger
 from engine.pipeline.hypothesis import (preregistration_hash,
                                         validate_hypothesis)
-from engine.pipeline.state import check_transition
+from engine.pipeline.state import check_transition, verdict_stage_for_transition
 
 _STATUS_LINE = re.compile(r"^status:\s*\S+.*$", re.MULTILINE)
 
@@ -68,6 +68,19 @@ def transition(*, repo_root: Path, ledger: TrialLedger, hypothesis_id: str,
     check_transition(current, to_status)          # 早失败（友好报错）；权威判定仍在 ledger 锁内
     if to_status == "s1":
         validate_hypothesis(path, repo_root=repo_root)   # 不过直接抛，不落账
+    verdict_stage = verdict_stage_for_transition(current, to_status)
+    if verdict_stage is not None:
+        from engine.pipeline.verdict import (VerdictError,
+                                             verify_transition_verdict)
+        try:
+            verify_transition_verdict(
+                runs_dir=Path(repo_root) / "runs", ledger=ledger,
+                hypothesis_id=hypothesis_id, stage=verdict_stage,
+                current_status=current, target_status=to_status,
+                prereg_hash=current_prereg)
+        except VerdictError as e:
+            raise TransitionError(
+                f"{hypothesis_id} 无法迁移到 {to_status}: {e}") from e
 
     new_bytes = _rewrite_status(path, to_status)
     row = ledger.record_transition(
