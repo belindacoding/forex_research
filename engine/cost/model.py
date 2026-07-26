@@ -38,11 +38,19 @@ class CostConfig:
 
     def __post_init__(self) -> None:
         # 负佣金/负滑点系数 = 价格改善与返佣，属于把成本模型改成收益来源
-        # 的作弊路径，构造即拒绝（Codex 审查 2026-07-25）
-        if self.commission_per_side_usd_per_lot < 0:
-            raise ValueError("佣金不得为负")
-        if any(k < 0 for k in self.slippage_k.values()):
-            raise ValueError("slippage_k 不得为负")
+        # 的作弊路径；NaN 会绕过比较；缺失订单类型会让该类滑点静默为 0；
+        # 外部持有的 dict 运行中被改会绕过全部校验——一律构造时定死
+        # （Codex 四审 2026-07-25）
+        if not (math.isfinite(self.commission_per_side_usd_per_lot)
+                and self.commission_per_side_usd_per_lot >= 0):
+            raise ValueError("佣金必须为非负有限数")
+        if set(self.slippage_k) != {"market", "stop"}:
+            raise ValueError(f"slippage_k 必须恰含 market 与 stop: "
+                             f"{sorted(self.slippage_k)}")
+        if any(not (math.isfinite(k) and k >= 0)
+               for k in self.slippage_k.values()):
+            raise ValueError("slippage_k 必须为非负有限数")
+        object.__setattr__(self, "slippage_k", dict(self.slippage_k))  # 快照隔离
 
 
 class CostModel:

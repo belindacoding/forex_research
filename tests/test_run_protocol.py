@@ -30,12 +30,33 @@ def test_canonical_json_deterministic():
         canonical_json_bytes({"x": float("nan")})
 
 
-def test_run_id_sensitivity_including_seeds():
-    base = make_run_id("c1", "d1", "g1", "e1", {"mc": 42})
+def test_run_id_sensitivity_including_seeds_and_partitions():
+    base = make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"])
     assert len(base) == 16
-    assert make_run_id("c1", "d1", "g1", "e1", {"mc": 42}) == base
-    assert make_run_id("c2", "d1", "g1", "e1", {"mc": 42}) != base
-    assert make_run_id("c1", "d1", "g1", "e1", {"mc": 43}) != base   # 种子进 run_id
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p2", "p1"]) == base
+    assert make_run_id("c2", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"]) != base
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 43}, ["p1", "p2"]) != base
+    # 实际分区集合进 run_id：不同子集必须不同身份（Codex 四审）
+    assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1"]) != base
+
+
+def test_seeds_actually_applied():
+    """seeds 必须真实施加到随机源，缺省也从 run 身份派生——同一 run
+    身份必然同一随机序列（Codex 四审：旧实现 seeds 只是标签）。"""
+    import random
+    from engine.backtest.run import apply_seeds
+    eff1 = apply_seeds({"python": 42}, "00000000000000aa")
+    seq1 = [random.random() for _ in range(3)]
+    apply_seeds({"python": 42}, "00000000000000aa")
+    assert [random.random() for _ in range(3)] == seq1
+    # 未显式给种子：从 run_id 派生，仍然确定
+    eff2 = apply_seeds({}, "00000000000000aa")
+    seq2 = [random.random() for _ in range(3)]
+    apply_seeds({}, "00000000000000aa")
+    assert [random.random() for _ in range(3)] == seq2
+    assert eff1["python"] == 42 and eff2["python"] != 42
+    with pytest.raises(RunRejected, match="未知随机源"):
+        apply_seeds({"torch": 1}, "00000000000000aa")
 
 
 # ---------- 夹具 ----------
@@ -75,10 +96,23 @@ def _start(repo, runs, led, **over):
     return start_run(**kw)
 
 
-def _write_artifacts(ctx) -> None:
+def _fill_dir(d: Path) -> None:
+    """写入格式合法且字节确定的最小产物集（parquet 可解析校验生效后，
+    文本冒充 parquet 不再可行）。"""
+    import polars as pl
+    from engine.data.store import write_parquet_deterministic
+    df = pl.DataFrame({"x": [1]})
     for name in REQUIRED_ARTIFACTS:
-        if name != "config.yaml":                 # config.yaml 由 start_run 写
-            ctx.path(name).write_text(f"content-of-{name}\n")
+        if name == "config.yaml":
+            continue
+        if name.endswith(".parquet"):
+            write_parquet_deterministic(df, d / name)
+        else:
+            (d / name).write_text("{}\n")
+
+
+def _write_artifacts(ctx) -> None:
+    _fill_dir(ctx.tmp_dir)                        # config.yaml 由 start_run 写
 
 
 # ---------- 入口强制 ----------
@@ -124,13 +158,15 @@ def test_with_statement_keeps_config_snapshot(tmp_path):
     # 生命周期：registered → running → completed
     statuses = [e["status"] for e in led.entries() if e["trial_id"] == "T-1"]
     assert statuses == ["registered", "running", "completed"]
-    # 登记已被消耗：不重新登记不得再跑
+    # 登记已被消耗：换 seeds（新 run_id，绕开查重）仍然不得再跑
     with pytest.raises(RunRejected, match="未登记|已被消耗"):
-        _start(repo, runs, led)
-    # 重新登记后，同输入 → 同 run_id → 指向已有产物
+        _start(repo, runs, led, seeds={"python": 1})
+    # 同输入 → 同 run_id → 在消费登记**之前**被查重拒绝（登记不受损，
+    # Codex 四审：旧顺序会让新登记永久停在 running）
     _register(led)
     with pytest.raises(RunRejected, match="已存在"):
         _start(repo, runs, led)
+    assert led.latest("T-1")["status"] == "registered"   # 登记未被消耗
 
 
 def test_incomplete_artifacts_rejected(tmp_path):
@@ -164,9 +200,7 @@ def _committed_run(tmp_path):
 
 def _rerun_ok(tmp: Path) -> None:
     (tmp / "config.yaml").write_bytes(canonical_json_bytes(CFG) + b"\n")
-    for name in REQUIRED_ARTIFACTS:
-        if name != "config.yaml":
-            (tmp / name).write_text(f"content-of-{name}\n")
+    _fill_dir(tmp)
 
 
 def test_replay_verify_identical_and_tampered_artifact(tmp_path):
@@ -325,3 +359,54 @@ def test_corrupt_ledger_cannot_authorize_run(tmp_path):
     led.path.write_text("\n".join(lines) + "\n")
     with pytest.raises(RunRejected):
         _start(repo, runs, led)
+
+
+# ---------- Codex 四审回归（2026-07-25） ----------
+
+def test_fake_parquet_rejected_at_commit(tmp_path):
+    """文本冒充 .parquet 不能 completed——产物格式可解析校验。"""
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    ctx = _start(repo, runs, led)
+    _fill_dir(ctx.tmp_dir)
+    ctx.path("trades.parquet").write_text("i am not parquet\n")
+    with pytest.raises(RunRejected, match="格式不可解析"):
+        ctx.__exit__(None, None, None)
+    assert led.latest("T-1")["status"] == "failed"
+
+
+def test_stage_whitelist(tmp_path):
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    with pytest.raises(RunRejected, match="不是回测阶段"):
+        _start(repo, runs, led, stage="S8")
+
+
+def test_runconfig_rejects_nan_and_forged_version():
+    from engine.backtest.run import RunConfig
+    from pydantic import ValidationError
+    base = dict(symbol="XAUUSD", usd_per_r=100.0, balance_usd=1e5,
+                leverage=100.0, commission_per_side_usd_per_lot=0.0,
+                strategy_name="m:f")
+    with pytest.raises(ValidationError, match="有限数|greater than"):
+        RunConfig(**{**base, "balance_usd": float("nan")})
+    with pytest.raises(ValidationError, match="有限数|greater than"):
+        RunConfig(**{**base, "commission_per_side_usd_per_lot": float("nan")})
+    with pytest.raises(ValidationError, match="有限数"):
+        RunConfig(**{**base, "usd_per_r": float("inf")})   # inf 过 gt=0，被 _finite 拦
+    with pytest.raises(ValidationError, match="不可伪造"):
+        RunConfig(**{**base, "fill_model_version": "fm-forged"})
+    with pytest.raises(ValidationError, match="market 与 stop"):
+        RunConfig(**{**base, "slippage_k": {"market": 0.1}})
+
+
+def test_replay_binds_ledger_row(tmp_path):
+    """meta 的 trial/stage 被篡改 → 与 ledger completed 行不符，检出。"""
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    with _start(repo, runs, led) as ctx:
+        _write_artifacts(ctx)
+    meta_path = runs / ctx.run_id / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta["stage"] = "S8"
+    meta_path.write_bytes(canonical_json_bytes(meta) + b"\n")
+    rep = replay_verify(runs, ctx.run_id, _rerun_ok, ledger=led)
+    assert any("stage" in p for p in rep["meta_problems"])
+    assert not rep["identical"]

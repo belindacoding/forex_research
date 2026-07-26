@@ -65,13 +65,21 @@ class TrialLedger:
         return entry
 
     def _append_locked(self, fd: int, entry: dict) -> None:
-        """锁内：全链验证 → 写入 → 更新 head。调用方必须已持有排他锁。"""
+        """锁内：全链验证 → 写入 → 更新 head。head 更新失败则 ftruncate
+        回滚刚写入的行——"行已写、head 落后"不留给下一个读者（进程内
+        异常级原子；掉电级恢复靠 CI 侧 head 副本对账，见模块 docstring）。"""
         self.verify_chain()                      # 断链/截断/洗白全在此暴露
         entry["prev_hash"] = self._last_line_hash()
         raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode()
-        os.write(fd, raw + b"\n")
-        os.fsync(fd)
-        self._write_head(blake3(raw).hexdigest())
+        pos = os.lseek(fd, 0, os.SEEK_END)
+        try:
+            os.write(fd, raw + b"\n")
+            os.fsync(fd)
+            self._write_head(blake3(raw).hexdigest())
+        except BaseException:
+            os.ftruncate(fd, pos)
+            os.fsync(fd)
+            raise
 
     def consume_registration(self, *, trial_id: str, config_hash: str,
                              hypothesis_id: str, stage: str,

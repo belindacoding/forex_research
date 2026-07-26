@@ -46,12 +46,16 @@ class SignalOutcome:
 def roundturn_cost_ticks(cost: "CostConfig", tick_value: float,
                          sigma_ticks_upper: float) -> int:
     """从 CostConfig 换算筛选层的悲观往返成本上界（tick 数，向上取整）：
-    双侧佣金折 tick + 市价/止损滑点各一次（σ 用调用方给的上界）。"""
+    双侧佣金折 tick + 入场市价滑点 + 出场取 max(market, stop) 滑点——
+    timeout 出场是市价单，固定 market+stop 会低估 market>stop 的配置
+    （Codex 四审 2026-07-25）。σ 必须为非负上界。"""
     import math
+    if not (math.isfinite(sigma_ticks_upper) and sigma_ticks_upper >= 0):
+        raise ValueError(f"sigma_ticks_upper 必须为非负有限数: {sigma_ticks_upper!r}")
     commission_ticks = 2.0 * cost.commission_per_side_usd_per_lot / tick_value
-    slip = (cost.slippage_k.get("market", 0.0) + cost.slippage_k.get("stop", 0.0)) \
-        * sigma_ticks_upper
-    return math.ceil(commission_ticks + slip)
+    k_in = cost.slippage_k["market"]
+    k_out = max(cost.slippage_k["market"], cost.slippage_k["stop"])
+    return math.ceil(commission_ticks + (k_in + k_out) * sigma_ticks_upper)
 
 
 def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
@@ -121,8 +125,12 @@ def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
             exit_price = bars[last].close if sig.direction > 0 else bars[last].close + spread
             reason = "timeout" if entry_idx + max_hold_bars <= len(bars) else "end_of_data"
 
+        # 整数量化域相减：先各自量化到 tick 再作差——浮点差值直接除
+        # tick_size 会把 ±0.5 tick 的价差因二进制噪声舍成 0
+        # （Codex 四审 2026-07-25）
         from engine.backtest.quant import round_half_away
-        gross = round_half_away(sig.direction * (exit_price - entry) / tick_size)
+        gross = sig.direction * (round_half_away(exit_price / tick_size)
+                                 - round_half_away(entry / tick_size))
         pnl_ticks = gross - cost_ticks_roundturn \
             - math.ceil(holding_cost_ticks_per_bar * held)   # 持有成本悲观向上
         out.append(SignalOutcome(sig, entry, exit_price, reason, held, pnl_ticks))

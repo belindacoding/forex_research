@@ -157,3 +157,9 @@ def test_strategy_level_interface_denies_data_channel():
     report = paranoid_check_strategy(build_engine, lambda: HonestStrategy(None),
                                      ticks, default_probes(ticks, n=2))
     assert report.passed and report.deterministic
+
+
+def test_empty_probes_fail():
+    """零次检查不等于通过（Codex 四审）。"""
+    report = paranoid_check(lambda ts: [], _ticks(), [])
+    assert not report.passed and report.n_probes == 0

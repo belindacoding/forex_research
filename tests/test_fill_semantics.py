@@ -389,3 +389,29 @@ def test_swap_accrues_during_holding_not_at_close():
     [pos] = ex.positions.values()
     # 周二单倍：-10 points × $1 × 0.95 lot = -$9.50，未平仓即已计提
     assert pos.swap_accrued_usd == pytest.approx(-9.50)
+
+
+def test_margin_reserves_open_commission():
+    """保证金需求必须预留本次开仓佣金（Codex 四审：曾复现成交后
+    free_margin=-1.3725）。余额恰好只够保证金、不够保证金+佣金 → 拒。"""
+    # 0.95 lot：保证金 $1,900.05（价2000.05）、开仓佣金 $3.325
+    res = _executor(commission=3.5, balance=1_902.0).run(
+        [Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+        [ScheduledIntent(T0, LONG)])
+    [d] = res.decisions
+    assert d.action == "reject" and d.reject_reason == "insufficient_margin"
+
+
+def test_nan_and_negative_config_rejected():
+    from engine.backtest import AccountConfig, RiskConfig
+    with pytest.raises(ValueError):
+        AccountConfig(balance_usd=float("nan"), leverage=100.0)
+    with pytest.raises(ValueError):
+        RiskConfig(usd_per_r=float("inf"))
+    with pytest.raises(ValueError, match="market 与 stop"):
+        CostConfig(0.0, {"market": 0.0})            # 缺 stop → 该类滑点静默为 0
+    with pytest.raises(ValueError):
+        CostConfig(float("nan"))
+    # 负 contract_size 翻转保证金符号——registry 层拒绝
+    with pytest.raises(Exception, match="正有限数"):
+        _spec(contract_size=-100)

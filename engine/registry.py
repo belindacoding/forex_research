@@ -127,6 +127,8 @@ class SymbolSpec(_Strict):
     margin_ccy: str
 
     # —— 合约规格（以 FTMO 账户 MT5 symbol specification 为准）——
+    # 数值域校验：负 contract_size 会翻转保证金符号让 $1 账户无限开仓，
+    # NaN 绕过比较——全部要求正有限数（Codex 四审 2026-07-25）
     tick_size: float
     tick_value: float
     contract_size: float
@@ -135,6 +137,22 @@ class SymbolSpec(_Strict):
     max_lot: float | None               # [需核实]
     stops_level_points: int | None      # [需核实]
     freeze_level_points: int | None     # [需核实]
+
+    @field_validator("tick_size", "tick_value", "contract_size",
+                     "min_lot", "lot_step", "max_lot")
+    @classmethod
+    def _v_positive_finite(cls, v):
+        import math
+        if v is not None and not (math.isfinite(v) and v > 0):
+            raise ValueError(f"必须为正有限数: {v!r}")
+        return v
+
+    @field_validator("stops_level_points", "freeze_level_points")
+    @classmethod
+    def _v_nonneg(cls, v):
+        if v is not None and v < 0:
+            raise ValueError(f"必须为非负整数: {v!r}")
+        return v
     filling_modes: list[Literal["IOC", "FOK", "RETURN"]]
     account_margin_mode: Literal["hedging", "netting"]
 

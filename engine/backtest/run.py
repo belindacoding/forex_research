@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import math
 import platform
 import shutil
 import subprocess
@@ -33,7 +34,7 @@ from pathlib import Path
 from typing import Callable
 
 from blake3 import blake3
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from engine.backtest.fills import FILL_MODEL_VERSION
 from engine.ledger import LedgerError, TrialLedger
@@ -62,18 +63,46 @@ class RunConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     symbol: str
-    timeframe_ms: int = 60_000
-    hist_len: int = 500
-    vol_window: int = 20
-    usd_per_r: float
-    balance_usd: float
-    leverage: float
-    commission_per_side_usd_per_lot: float
+    timeframe_ms: int = Field(default=60_000, ge=1_000)
+    hist_len: int = Field(default=500, ge=1)
+    vol_window: int = Field(default=20, ge=1)
+    usd_per_r: float = Field(gt=0)
+    balance_usd: float = Field(gt=0)
+    leverage: float = Field(gt=0)
+    commission_per_side_usd_per_lot: float = Field(ge=0)
     slippage_k: dict[str, float] = Field(
         default_factory=lambda: {"market": 0.0, "stop": 0.0})
     strategy_name: str            # "package.module:factory" 可导入路径
     strategy_params: dict = Field(default_factory=dict)
     fill_model_version: str = FILL_MODEL_VERSION
+
+    @field_validator("usd_per_r", "balance_usd", "leverage",
+                     "commission_per_side_usd_per_lot")
+    @classmethod
+    def _finite(cls, v: float) -> float:
+        # NaN 能绕过 gt/ge 比较，且 canonical 序列化会失真——显式拒绝
+        # （Codex 四审 2026-07-25）
+        if not math.isfinite(v):
+            raise ValueError(f"必须为有限数: {v!r}")
+        return v
+
+    @field_validator("slippage_k")
+    @classmethod
+    def _v_slippage(cls, v: dict) -> dict:
+        if set(v) != {"market", "stop"}:
+            raise ValueError(f"slippage_k 必须恰含 market 与 stop: {sorted(v)}")
+        if any(not math.isfinite(x) or x < 0 for x in v.values()):
+            raise ValueError("slippage_k 值必须为非负有限数")
+        return dict(v)
+
+    @field_validator("fill_model_version")
+    @classmethod
+    def _v_fmv(cls, v: str) -> str:
+        if v != FILL_MODEL_VERSION:
+            raise ValueError(
+                f"fill_model_version 不可伪造: {v!r} != {FILL_MODEL_VERSION}"
+                "（该字段由引擎声明，仅为进入 config hash 而存在）")
+        return v
 
     def canonical(self) -> dict:
         return json.loads(self.model_dump_json())
@@ -139,10 +168,36 @@ def env_manifest(repo_root: Path) -> dict:
 
 
 def make_run_id(cfg_hash: str, data_manifest_hash: str, git_sha: str,
-                env_hash: str, seeds: dict) -> str:
+                env_hash: str, seeds: dict, partitions: list[str]) -> str:
+    """run 身份 = config ∥ manifest ∥ git ∥ env ∥ seeds ∥ **实际分区集合**
+    ——不同分区子集必须得到不同 run_id（Codex 四审 2026-07-25）。"""
     payload = (f"{cfg_hash}|{data_manifest_hash}|{git_sha}|{env_hash}|"
-               + canonical_json_bytes(seeds).decode())
+               + canonical_json_bytes(seeds).decode() + "|"
+               + canonical_json_bytes(sorted(partitions)).decode())
     return blake3(payload.encode()).hexdigest()[:16]
+
+
+def apply_seeds(seeds: dict, run_id: str) -> dict:
+    """把 seeds 真实施加到随机源（不只是身份标签）。未显式给种子的源
+    也用 run_id 派生的确定值播种——同一 run 身份必然同一随机序列，
+    replay 才可能逐字节一致（Codex 四审 2026-07-25）。
+    返回实际生效的种子（进 meta）。"""
+    import random
+    allowed = {"python", "numpy"}
+    unknown = set(seeds) - allowed
+    if unknown:
+        raise RunRejected(f"未知随机源 {sorted(unknown)}——无法保证其确定性，"
+                          f"支持: {sorted(allowed)}")
+    derived = int(run_id, 16)
+    effective = {"python": int(seeds.get("python", derived & 0x7FFFFFFF)),
+                 "numpy": int(seeds.get("numpy", (derived >> 16) & 0x7FFFFFFF))}
+    random.seed(effective["python"])
+    try:
+        import numpy as np
+        np.random.seed(effective["numpy"])
+    except ImportError:
+        pass
+    return effective
 
 
 # ---------- Run 上下文 ----------
@@ -191,6 +246,18 @@ class RunContext:
             "config_hash": self.meta["config_hash"],
             "status": status, "run_id": self.run_id})
 
+    def _validate_artifact_formats(self) -> None:
+        import polars as pl
+        for name in REQUIRED_ARTIFACTS:
+            p = self.tmp_dir / name
+            try:
+                if name.endswith(".parquet"):
+                    pl.read_parquet_schema(p)
+                else:
+                    json.loads(p.read_text())     # config.yaml 是规范化 JSON
+            except Exception as e:
+                raise RunRejected(f"产物 {name} 格式不可解析: {e}") from e
+
     def _fail_cleanup(self) -> None:
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
         try:
@@ -206,13 +273,15 @@ class RunContext:
             self._fail_cleanup()                              # 失败不留产物
             return
         try:
-            # 完备性：必须是非空常规文件（目录/空文件不能冒充产物）
+            # 完备性：非空常规文件 + 格式可解析（文本冒充 parquet、坏 JSON
+            # 都不能 completed——Codex 四审 2026-07-25）
             missing = [n for n in REQUIRED_ARTIFACTS
                        if not (self.tmp_dir / n).is_file()
                        or (self.tmp_dir / n).stat().st_size == 0]
             if missing:
                 raise RunRejected(
                     f"产物不完整，拒绝封存: 缺/空 {missing}（§7.5 缺一不可）")
+            self._validate_artifact_formats()
             (self.tmp_dir / "meta.json").write_bytes(
                 canonical_json_bytes(self.meta) + b"\n")
             self.final_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -240,15 +309,25 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
               partitions_read: list[str], seeds: dict | None = None) -> RunContext:
     """闸门 + run_id 派生 + 生命周期。调用方在 with 块内写产物，
     正常退出即完备性检查 + 原子落盘 + ledger completed。
-    登记的检查与消费（写 running 行）在 ledger 的同一把排他锁内原子完成
-    ——并发时一条登记只能启动一个 run（Codex 三审 2026-07-25）。"""
+    登记的检查与消费（写 running 行）在 ledger 的同一把排他锁内原子完成；
+    重复 run 在**消费前**拒绝——否则新登记会永久停在 running
+    （Codex 四审 2026-07-25）。"""
+    if stage not in ("S3", "S4", "S5"):
+        raise RunRejected(f"stage {stage!r} 不是回测阶段（S3/S4/S5）——"
+                          "其余阶段的产物不经本入口产生")
     cfg_hash = config_hash(config)
     seeds = seeds or {}
 
     sha = git_state(repo_root)                     # dirty → RunRejected
     env = env_manifest(repo_root)
     env_hash = blake3(canonical_json_bytes(env)).hexdigest()
-    run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds)
+    run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds,
+                         list(partitions_read))
+
+    if (Path(runs_dir) / run_id).exists():         # 消费登记之前查重
+        raise RunRejected(
+            f"run_id {run_id} 已存在：{Path(runs_dir) / run_id}——"
+            "同输入必同产物，复现验证请走 replay --verify")
 
     try:
         ledger.consume_registration(
@@ -257,6 +336,7 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     except LedgerError as e:
         raise RunRejected(f"{e}（铁律 4：每一次运行都必须有自己的登记）") from e
 
+    effective_seeds = apply_seeds(seeds, run_id)   # 真实施加随机源
     meta = {
         "run_id": run_id,
         "trial_id": trial_id,
@@ -269,14 +349,21 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
         "env_manifest": env,
         "env_hash": env_hash,
         "seeds": seeds,
+        "effective_seeds": effective_seeds,
         "fill_model_version": FILL_MODEL_VERSION,
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     ctx = RunContext(run_id=run_id, runs_dir=Path(runs_dir), meta=meta,
                      ledger=ledger, _gate=_GATE)
-    ctx.__enter__()
-    # running 行已由 consume_registration 在锁内写入
-    (ctx.tmp_dir / "config.yaml").write_bytes(canonical_json_bytes(config) + b"\n")
+    try:
+        ctx.__enter__()
+        # running 行已由 consume_registration 在锁内写入
+        (ctx.tmp_dir / "config.yaml").write_bytes(
+            canonical_json_bytes(config) + b"\n")
+    except BaseException:
+        # 登记已被消费但 run 未能启动——补记 failed，不留悬空 running
+        ctx._fail_cleanup()
+        raise
     return ctx
 
 
@@ -303,18 +390,26 @@ def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str
     if not manifest_path.exists():
         raise RunRejected("data/manifest.json 不存在——数据未登记不得回测")
     manifest = json.loads(manifest_path.read_text())
-    ticks: list[Tick] = []
-    for part in sorted(partitions):
+    ordered = sorted(partitions)                 # 分区路径含年月，字典序=时间序
+    for part in ordered:
         entry = manifest["files"].get(part)
         if entry is None:
             raise RunRejected(f"分区 {part!r} 未在 manifest 登记")
         fpath = repo_root / "data" / part
         if file_blake3(fpath) != entry["blake3"]:
             raise RunRejected(f"分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
-        df = pl.read_parquet(fpath, columns=["ts_utc_ms", "bid", "ask"])
-        ticks.extend(Tick(t, b, a) for t, b, a in df.iter_rows())
-    ticks.sort(key=lambda t: t.ts_utc_ms)
-    return ticks, manifest["manifest_hash"]
+
+    def tick_stream():
+        # 逐分区流式产出（一次只驻留一个月），不做全量物化排序——
+        # 分区内乱序/分区间重叠由引擎的单调性强制暴露，而非被静默排序
+        # 掩盖（Codex 四审 2026-07-25）
+        for part in ordered:
+            df = pl.read_parquet(repo_root / "data" / part,
+                                 columns=["ts_utc_ms", "bid", "ask"])
+            for t, b, a in df.iter_rows():
+                yield Tick(t, b, a)
+
+    return tick_stream(), manifest["manifest_hash"]
 
 
 def _build_engine(repo_root: Path, cfg: RunConfig):
@@ -343,18 +438,19 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
                  trial_id: str, hypothesis_id: str, stage: str,
                  config: RunConfig, partitions: list[str],
                  seeds: dict | None = None,
-                 strategy_factory: Callable | None = None) -> str:
+                 ) -> str:
     """回测的标准入口：闸门 → 由 config 构造引擎 → manifest 绑定的数据 →
     四件套 + metrics → 原子提交。engine/strategy/ticks 均由 config 与
-    manifest 派生，不接受外部注入——消除"config 声称 A、实际执行 B"。
-    strategy_factory 仅接受 params（无数据通道）；缺省从
-    config.strategy_name 导入。绕开本入口直接跑引擎不产生 runs/ 条目
-    ——按铁律 3，没有产物的结论不存在。返回 run_id。"""
+    manifest 派生，**没有任何注入口**——策略只能来自 config.strategy_name
+    的可导入路径（代码由 git_sha 绑定），消除"config 声称 A、实际执行 B"
+    （Codex 四审 2026-07-25：删除 strategy_factory 覆盖参数）。
+    绕开本入口直接跑引擎不产生 runs/ 条目——按铁律 3，没有产物的结论
+    不存在。返回 run_id。"""
     from engine.backtest.artifacts import write_artifacts
 
     if not isinstance(config, RunConfig):
         raise RunRejected("config 必须是 RunConfig（pydantic）实例")
-    factory = strategy_factory or resolve_factory(config.strategy_name)
+    factory = resolve_factory(config.strategy_name)
     ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
     engine = _build_engine(repo_root, config)
     strategy = factory(config.strategy_params)     # 工厂只见参数，不见数据
@@ -398,9 +494,15 @@ def verify_meta_consistency(run_dir: Path) -> list[str]:
     if env_hash != meta["env_hash"]:
         problems.append("env_hash 与 env_manifest 不符")
     expect = make_run_id(meta["config_hash"], meta["data_manifest_hash"],
-                         meta["git_sha"], meta["env_hash"], meta["seeds"])
+                         meta["git_sha"], meta["env_hash"], meta["seeds"],
+                         meta["partitions_read"])
     if expect != meta["run_id"]:
-        problems.append("run_id 与 meta 五元组推导不符（git_sha/manifest/seeds 被改动？）")
+        problems.append("run_id 与 meta 推导不符"
+                        "（git_sha/manifest/seeds/partitions 被改动？）")
+    cfg = json.loads(cfg_bytes)
+    if ("fill_model_version" in cfg
+            and cfg["fill_model_version"] != meta.get("fill_model_version")):
+        problems.append("config 与 meta 的 fill_model_version 不一致")
     return problems
 
 
@@ -421,10 +523,22 @@ def replay_verify(runs_dir: Path, run_id: str,
         problems.append(
             f"meta.run_id={meta.get('run_id')!r} 与目录名/查询 {run_id!r} 不符")
     if ledger is not None:
-        ok = any(e.get("run_id") == run_id and e["status"] == "completed"
-                 for e in ledger.entries())
-        if not ok:
-            problems.append("ledger 中没有该 run_id 的 completed 行")
+        try:
+            ledger.verify_chain()            # 先验账本本身（Codex 四审）
+        except LedgerError as e:
+            problems.append(f"ledger 链校验失败: {e}")
+        else:
+            row = next((e for e in ledger.entries()
+                        if e.get("run_id") == run_id
+                        and e["status"] == "completed"), None)
+            if row is None:
+                problems.append("ledger 中没有该 run_id 的 completed 行")
+            else:
+                # 外部绑定：meta 的 trial/hypothesis/stage/config 必须与
+                # completed 行一致——伪造 meta 字段被账本反证
+                for k in ("trial_id", "hypothesis_id", "stage", "config_hash"):
+                    if row.get(k) != meta.get(k):
+                        problems.append(f"meta.{k} 与 ledger completed 行不符")
     report: dict = {"run_id": run_id, "files": {}, "identical": True,
                     "meta_problems": problems}
     if report["meta_problems"]:

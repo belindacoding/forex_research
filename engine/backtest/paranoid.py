@@ -49,7 +49,10 @@ class ParanoidReport:
 def paranoid_check(run_fn: Callable[[list[Tick]], Sequence[Decision]],
                    ticks: list[Tick],
                    probe_ts_ms: Sequence[int]) -> ParanoidReport:
-    """确定性预检 + 每个探针时点截断数据、重建重跑、比对决策前缀。"""
+    """确定性预检 + 每个探针时点截断数据、重建重跑、比对决策前缀。
+    空探针列表判不通过——零次检查不等于通过（Codex 四审 2026-07-25）。"""
+    if not probe_ts_ms:
+        return ParanoidReport(passed=False, n_probes=0, violations=())
     full = list(run_fn(list(ticks)))
     again = list(run_fn(list(ticks)))
     if full != again:

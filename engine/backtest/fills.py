@@ -55,6 +55,11 @@ class RiskConfig:
     """1R 对应的 USD 风险额（由 S6 的 FTMO 风险配置反向决定）。"""
     usd_per_r: float
 
+    def __post_init__(self) -> None:
+        import math
+        if not (math.isfinite(self.usd_per_r) and self.usd_per_r > 0):
+            raise ValueError(f"usd_per_r 必须为正有限数: {self.usd_per_r!r}")
+
 
 @dataclass(frozen=True)
 class AccountConfig:
@@ -63,8 +68,11 @@ class AccountConfig:
     leverage: float
 
     def __post_init__(self) -> None:
-        if self.balance_usd <= 0 or self.leverage <= 0:
-            raise ValueError("balance_usd 与 leverage 必须为正")
+        import math
+        for name in ("balance_usd", "leverage"):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v > 0):   # NaN 会绕过 <=0 比较
+                raise ValueError(f"{name} 必须为正有限数: {v!r}")
 
 
 @dataclass(frozen=True)
@@ -294,7 +302,10 @@ class TickExecutor:
         accrued = sum(p.swap_accrued_usd for p in positions.values())
         free = (self.account.balance_usd + self._realized_net_usd
                 + floating + accrued - used)
-        if margin_req > free + 1e-9:
+        # 本次开仓的开仓侧佣金随成交立即扣除——需求中必须预留
+        # （Codex 四审：复现过成交后 free_margin 为负）
+        commission_open = self.cost.cfg.commission_per_side_usd_per_lot * lots
+        if margin_req + commission_open > free + 1e-9:
             self._reject(res, tick, seq, it.tag, "insufficient_margin",
                          it.direction, it.size_r, sl_ticks, tp_ticks)
             return
