@@ -41,6 +41,21 @@ def test_run_id_sensitivity_including_seeds_partitions_stage():
     assert make_run_id("c1", "d1", "g1", "e1", {"python": 42}, ["p1", "p2"], "S4") != base
 
 
+def test_tick_partitions_must_match_config_symbol():
+    from engine.backtest.run import validate_tick_partitions
+
+    validate_tick_partitions(
+        ["curated/ticks/XAUUSD/2026/07.parquet"], "XAUUSD")
+    with pytest.raises(RunRejected, match="config.symbol"):
+        validate_tick_partitions(
+            ["curated/ticks/EURUSD/2026/07.parquet"], "XAUUSD")
+    with pytest.raises(RunRejected, match="不得为空"):
+        validate_tick_partitions([], "XAUUSD")
+    with pytest.raises(RunRejected, match="重复"):
+        validate_tick_partitions(
+            ["curated/ticks/XAUUSD/2026/07.parquet"] * 2, "XAUUSD")
+
+
 def test_seeds_actually_applied():
     """seeds 必须真实施加到随机源，缺省也从 run 身份派生——同一 run
     身份必然同一随机序列（Codex 四审：旧实现 seeds 只是标签）。"""
@@ -102,7 +117,7 @@ def _register(led: TrialLedger, trial="T-1", cfg=CFG) -> None:
 
 
 def _ledger(tmp_path: Path) -> TrialLedger:
-    """M5 契约同步（run-1.5.0）：S3 run 需要 hypothesis 状态 s2 +
+    """M5 契约同步（run-1.8.0）：S3 run 需要 hypothesis 状态 s2 +
     同 trial 向量化筛选证据（m5-backlog 1）——夹具随契约播种前置。"""
     from helpers_m5 import seed_status, seed_vector_evidence
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
@@ -347,7 +362,8 @@ def test_run_backtest_end_to_end(tmp_path, monkeypatch):
     seed_vector_evidence(
         led, tmp_path / "runs", "T-9", "H-001",
         data_manifest_hash=manifest["manifest_hash"],
-        partitions_read=[part])
+        partitions_read=[part],
+        run_config_hash=config_hash(cfg.canonical()))
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
@@ -371,7 +387,7 @@ def test_run_backtest_rejects_tampered_partition(tmp_path, monkeypatch):
     """分区文件被改动（与 manifest 哈希不符）→ 拒绝运行——ticks 真实来源
     由 manifest 绑定（Codex 三审 2026-07-25）。"""
     from engine.backtest.run import run_backtest
-    from helpers_m5 import seed_status, seed_vector_evidence
+    from helpers_m5 import commit_all, seed_status, seed_vector_evidence
     repo, part = _make_repo_with_data(tmp_path)
     cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
@@ -380,15 +396,18 @@ def test_run_backtest_rejects_tampered_partition(tmp_path, monkeypatch):
     seed_vector_evidence(
         led, tmp_path / "runs", "T-9", "H-001",
         data_manifest_hash=manifest["manifest_hash"],
-        partitions_read=[part])
+        partitions_read=[part],
+        run_config_hash=config_hash(cfg.canonical()))
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
     (repo / "data" / part).write_bytes(b"tampered")
+    commit_all(repo, "tampered data with stale manifest")
     with pytest.raises(RunRejected, match="manifest 哈希不符"):
         run_backtest(repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
                      trial_id="T-9", hypothesis_id="H-001", stage="S3",
                      config=cfg, partitions=[part])
+    assert led.latest("T-9")["status"] == "failed"
 
 
 def test_concurrent_registration_consumed_once(tmp_path):
@@ -543,7 +562,8 @@ def test_cli_run_and_replay_with_in_repo_ledger(tmp_path, monkeypatch):
     seed_vector_evidence(
         led, repo / "runs", "T-cli", "H-001",
         data_manifest_hash=manifest["manifest_hash"],
-        partitions_read=[part])
+        partitions_read=[part],
+        run_config_hash=config_hash(cfg.canonical()))
     led.append({"trial_id": "T-cli", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})

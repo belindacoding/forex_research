@@ -31,12 +31,13 @@ from engine.backtest.paranoid import PARANOID_VERSION
 from engine.backtest.run import (RunConfig, RunRejected, _load_macro_bound,
                                  _iter_tick_frames_bound, canonical_json_bytes,
                                  config_hash, env_manifest, git_state,
-                                 make_run_id, run_backtest)
+                                 make_run_id, run_backtest,
+                                 validate_tick_partitions)
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import write_evidence
 from engine.pipeline.paranoid_worker import write_frame
 
-RUNNER_VERSION = "runner-1.1.0"  # paranoid tick IPC 逐分区流式传输
+RUNNER_VERSION = "runner-1.3.0"  # tick 分区强绑定 config.symbol
 
 
 class ParanoidFailed(Exception):
@@ -156,8 +157,19 @@ def run_paranoid_and_record(*, repo_root: Path, runs_dir: Path,
                             n_probes: int = 4) -> dict:
     """加载数据 → 子进程 paranoid → 写证据（含失败——失败也是证据，
     S4 闸门只认 passed=true 的报告）。"""
-    from engine.pipeline.gates import GateRejected, authorize_data_access
+    from engine.backtest.run import validate_seeds
+    from engine.pipeline.gates import (GateRejected, authorize_data_access,
+                                       check_evidence_production_entry)
 
+    validate_seeds(seeds)
+    validate_tick_partitions(partitions, cfg.symbol)
+    cfg_hash = config_hash(cfg.canonical())
+    try:
+        check_evidence_production_entry(
+            stage="S4", hypothesis_id=hypothesis_id, trial_id=trial_id,
+            ledger=ledger, config_hash=cfg_hash)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     partitions_read = list(partitions) + list(dict.fromkeys(cfg.features.values()))
     try:
         authorize_data_access(
@@ -165,34 +177,45 @@ def run_paranoid_and_record(*, repo_root: Path, runs_dir: Path,
             hypothesis_id=hypothesis_id, ledger=ledger)
     except GateRejected as e:
         raise RunRejected(str(e)) from e
-    macro_frames, macro_parts = _load_macro_bound(repo_root, cfg.features)
-    partitions_read = list(partitions) + macro_parts
     manifest = json.loads(
         (Path(repo_root) / "data" / "manifest.json").read_text())
     data_manifest_hash = manifest["manifest_hash"]
     git_sha = git_state(repo_root)
     env_hash = blake3(canonical_json_bytes(env_manifest(repo_root))).hexdigest()
     run_seed_key = make_run_id(
-        config_hash(cfg.canonical()), data_manifest_hash, git_sha, env_hash,
+        cfg_hash, data_manifest_hash, git_sha, env_hash,
         seeds, partitions_read, "S4")
-    t0, t1 = _tick_bounds(repo_root=repo_root, partitions=partitions)
-    probes = _probes_from_bounds(
-        t0, t1, n=n_probes, timeframe_ms=cfg.timeframe_ms)
-    report = paranoid_subprocess_check(
-        repo_root=repo_root, cfg=cfg, seeds=seeds, partitions=partitions,
-        macro_frames=macro_frames, probe_ts_ms=probes,
-        seed_key=run_seed_key)
-    payload = {"paranoid_version": PARANOID_VERSION,
-               "runner_version": RUNNER_VERSION,
-               "isolation": "subprocess+audit-hook",
-               "git_sha": git_sha,
-               "run_config_hash": config_hash(cfg.canonical()),
-               "strategy_name": cfg.strategy_name,
-               "data_manifest_hash": data_manifest_hash,
-               "partitions_read": sorted(partitions_read),
-               "run_seed_key": run_seed_key,
-               "macro_truncation": "available_at<=T",
-               **report}
+    base_payload = {
+        "paranoid_version": PARANOID_VERSION,
+        "runner_version": RUNNER_VERSION,
+        "isolation": "subprocess+audit-hook",
+        "git_sha": git_sha,
+        "run_config_hash": cfg_hash,
+        "strategy_name": cfg.strategy_name,
+        "data_manifest_hash": data_manifest_hash,
+        "partitions_read": sorted(partitions_read),
+        "run_seed_key": run_seed_key,
+        "macro_truncation": "available_at<=T",
+    }
+    try:
+        macro_frames, macro_parts = _load_macro_bound(repo_root, cfg.features)
+        partitions_read = list(partitions) + macro_parts
+        t0, t1 = _tick_bounds(repo_root=repo_root, partitions=partitions)
+        probes = _probes_from_bounds(
+            t0, t1, n=n_probes, timeframe_ms=cfg.timeframe_ms)
+        report = paranoid_subprocess_check(
+            repo_root=repo_root, cfg=cfg, seeds=seeds, partitions=partitions,
+            macro_frames=macro_frames, probe_ts_ms=probes,
+            seed_key=run_seed_key)
+    except Exception as exc:
+        write_evidence(
+            runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,
+            hypothesis_id=hypothesis_id, stage="S4", kind="paranoid",
+            payload={**base_payload, "passed": False, "n_probes": 0,
+                     "violations": [], "deterministic": False,
+                     "error": f"{type(exc).__name__}: {exc}"})
+        raise
+    payload = {**base_payload, **report}
     write_evidence(runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,
                    hypothesis_id=hypothesis_id, stage="S4", kind="paranoid",
                    payload=payload)
@@ -208,15 +231,18 @@ def run_stage(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     内强制）。返回 run_id。"""
     seeds = seeds or {}
     if stage == "S4":
-        report = run_paranoid_and_record(
-            repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
-            trial_id=trial_id, hypothesis_id=hypothesis_id, cfg=config,
-            partitions=partitions, seeds=seeds)
-        if not report["passed"]:
-            raise RunRejected(
-                "paranoid 不通过——S4 拒绝运行（铁律 2；报告已作为证据"
-                f"落盘）: deterministic={report['deterministic']}, "
-                f"violations={len(report['violations'])}")
+        # standalone `crucible paranoid` 已产生的唯一证据可直接交给
+        # start_run 复验；不存在时才自动执行，禁止同 trial 重复“试到通过”。
+        if ledger.evidence_entry(trial_id, "S4", "paranoid") is None:
+            report = run_paranoid_and_record(
+                repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
+                trial_id=trial_id, hypothesis_id=hypothesis_id, cfg=config,
+                partitions=partitions, seeds=seeds)
+            if not report["passed"]:
+                raise RunRejected(
+                    "paranoid 不通过——S4 拒绝运行（铁律 2；报告已作为证据"
+                    f"落盘）: deterministic={report['deterministic']}, "
+                    f"violations={len(report['violations'])}")
     return run_backtest(
         repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
         trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,

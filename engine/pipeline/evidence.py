@@ -21,7 +21,7 @@ from blake3 import blake3
 
 from engine.ledger import TrialLedger
 
-EVIDENCE_VERSION = "evd-1.1.0"  # hypothesis + 数据窗口 + run seed 身份绑定
+EVIDENCE_VERSION = "evd-1.2.0"  # 1.2: 每登记仅一次证据尝试
 
 KINDS = ("vector_screen", "paranoid")
 
@@ -47,12 +47,26 @@ def write_evidence(*, runs_dir: Path, ledger: TrialLedger, trial_id: str,
            "stage": stage, **payload}
     raw = canonical_json_bytes(doc) + b"\n"
     p = evidence_path(runs_dir, hypothesis_id, kind, trial_id)
+    if ledger.evidence_entry(trial_id, stage, kind) is not None:
+        raise EvidenceError(
+            f"trial {trial_id!r} 已有 {stage}/{kind} 证据——"
+            "同一登记不得重复试验")
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(raw)
-    ledger.record_evidence(
-        trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
-        kind=kind, path=str(p.relative_to(Path(runs_dir))),
-        content_hash=blake3(raw).hexdigest())
+    try:
+        # 固定路径配 O_EXCL：并发证据生产不能互相覆盖后再争 ledger 行。
+        with p.open("xb") as f:
+            f.write(raw)
+        ledger.record_evidence(
+            trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
+            kind=kind, path=str(p.relative_to(Path(runs_dir))),
+            content_hash=blake3(raw).hexdigest())
+    except FileExistsError as e:
+        raise EvidenceError(
+            f"证据路径已存在，拒绝覆盖: {p}——请使用新 trial_id") from e
+    except BaseException:
+        # ledger 追加失败时本次文件不是有效证据，清理后允许修复账本再重试。
+        p.unlink(missing_ok=True)
+        raise
     return p
 
 

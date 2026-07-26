@@ -50,10 +50,22 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
     cur: dict[str, str] = {}
     completed_since_transition: dict[str, set[str]] = {}
     unlocked: set[str] = set()
+    holdout_used: set[str] = set()
+    evidence_seen: set[tuple[str, str, str, str]] = set()
+    prereg_hashes: dict[str, str] = {}
     for i, e in enumerate(led.entries(), start=1):
         if e["status"] == "completed":
             completed_since_transition.setdefault(
                 e["hypothesis_id"], set()).add(e["stage"])
+        elif e["status"] == "running" and e["stage"] == "S5":
+            h = e["hypothesis_id"]
+            if cur.get(h) != "s4" or h not in unlocked:
+                raise LedgerError(
+                    f"第 {i} 行：{h} 未在 s4 完成单次解锁就启动 S5")
+            if h in holdout_used:
+                raise LedgerError(
+                    f"第 {i} 行：{h} 重复启动 S5——holdout 只能使用一次")
+            holdout_used.add(h)
         elif e["status"] == "transition":
             h = e["hypothesis_id"]
             previous = cur.get(h, "backlog")
@@ -61,6 +73,15 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
                 check_transition(previous, e["stage"])
             except IllegalTransition as exc:
                 raise LedgerError(f"第 {i} 行：{h} 非法状态迁移——{exc}") from exc
+            prereg = e.get("prereg_hash")
+            if e["stage"] == "s1":
+                if not isinstance(prereg, str) or not prereg:
+                    raise LedgerError(
+                        f"第 {i} 行：{h} 的 S1 transition 缺 prereg_hash")
+                prereg_hashes[h] = prereg
+            elif prereg_hashes.get(h) != prereg:
+                raise LedgerError(
+                    f"第 {i} 行：{h} 的 prereg_hash 与 S1 冻结值不符")
             need = STATUS_NEEDS_COMPLETED_RUN.get(e["stage"])
             is_control_reset = previous == "s5" and e["stage"] == "s3"
             if (need and not is_control_reset
@@ -79,6 +100,15 @@ def _verify_pipeline_rows(led: TrialLedger) -> None:
             if h in unlocked:
                 raise LedgerError(f"第 {i} 行：{h} 重复 holdout 解锁（§8.3）")
             unlocked.add(h)
+        elif e["status"] == "evidence":
+            # trial_id 形如 evidence:<kind>:<source trial>；完整字符串已包含
+            # source trial，故与身份三元组组合即可识别重复证据尝试。
+            key = (e["trial_id"], e["hypothesis_id"], e["stage"],
+                   e.get("evidence_kind", ""))
+            if key in evidence_seen:
+                raise LedgerError(
+                    f"第 {i} 行：同一 trial/stage/kind 重复登记证据")
+            evidence_seen.add(key)
     if cur or unlocked:
         print(f"✓ 流水线行一致（{len(cur)} 个 hypothesis，"
               f"{len(unlocked)} 次 holdout 解锁）")

@@ -15,12 +15,18 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
 - [x] S3 run 必须先有同 trial 的向量化筛选证据（vectorized 层结论工件）
       ——`engine/pipeline/screen.py::run_vector_screen` 产证据（文件 +
       ledger evidence 行，内容 blake3 绑定），`start_run` 闸门核验
+      hypothesis / run config / manifest / partitions；证据计算前也必须
+      先登记正式 S3 trial，且同一登记只能筛选一次，防止试到成功才入账
       （tests/test_pipeline_gates.py、test_pipeline_screen.py）
 - [x] S4 run 必须先有该策略的 paranoid 通过报告（见第 2 项 runner）
       ——证据绑定 git_sha + run config_hash，代码/配置一变即失效
+      ；paranoid 同样要求预先登记且每 trial 只能尝试一次
       （tests/test_pipeline_gates.py、test_pipeline_runner.py）
 - [x] S5 run 必须引用 holdout 解锁 ledger 记录，且**每个 hypothesis 只能
       解锁一次**（§8.3）——重复解锁在 ledger 层拒绝
+      ；首次 S5 running 行在同一把 ledger 锁内原子消费使用权，失败/
+      回退/并发均不得再次运行 S5；S5 tick 输入必须是非空纯 holdout
+      分区集，样本内或混合窗口不能冒充 OOS
       （`TrialLedger.unlock_holdout` 锁内拒绝；meta 记录
       `gate_holdout_unlock_ts`；tests/test_pipeline_state.py、
       test_pipeline_gates.py）
@@ -29,7 +35,9 @@ M3 于五轮 Codex 对抗审查 + 一轮人工复核后按规格验收清单冻�
       ——`engine/pipeline/state.py` + `TrialLedger.record_transition`
       （锁内验证 + 阶段 run 佐证）+ `crucible stage`；权威状态在
       ledger（哈希链），文件 frontmatter 只是镜像；CI 另对全链
-      transition 行做合法性兜底（tools/ledger_anchor.py --verify-only）
+      transition 行做合法性兜底（tools/ledger_anchor.py --verify-only）。
+      S1 transition 同时固化排除 status/结论后的预注册语义哈希，后续
+      改假设、阈值或结构断点方案会拒绝迁移，防止看完结果再改判据
 
 ## 2. 统一策略 runner + paranoid 生产接入（铁律 2 全局要求）
 

@@ -27,12 +27,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.run import (RunRejected, canonical_json_bytes,
                                  config_hash, resolve_factory, start_run,
                                  validate_params_tree, _load_macro_bound,
-                                 _iter_tick_frames_bound)
+                                 _iter_tick_frames_bound,
+                                 validate_tick_partitions)
 from engine.backtest.strategy import Bar
 from engine.ledger import TrialLedger
 from engine.pipeline.evidence import write_evidence
 
-SCREEN_VERSION = "screen-1.1.0"  # vector evidence 绑定 manifest + partitions
+SCREEN_VERSION = "screen-1.3.0"  # tick 分区强绑定 config.symbol
 
 
 class ScreenConfig(BaseModel):
@@ -92,6 +93,7 @@ def run_screen(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     """S2 screen 的标准入口（闸门/登记/产物协议与回测同构）。返回 run_id。"""
     if not isinstance(config, ScreenConfig):
         raise RunRejected("config 必须是 ScreenConfig（pydantic）实例")
+    validate_tick_partitions(partitions, config.symbol)
     from engine.pipeline.gates import GateRejected, authorize_data_access
     try:
         authorize_data_access(
@@ -165,48 +167,72 @@ def run_vector_screen(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
                                             simulate_signals)
     from engine.registry import load_symbol
 
-    spec = load_symbol(repo_root / "symbols" / f"{config.symbol}.yaml")
-    from engine.pipeline.gates import GateRejected, authorize_data_access
+    from engine.pipeline.gates import (GateRejected, authorize_data_access,
+                                       check_evidence_production_entry)
+    validate_tick_partitions(partitions, config.symbol)
+    try:
+        registration = check_evidence_production_entry(
+            stage="S3", hypothesis_id=hypothesis_id, trial_id=trial_id,
+            ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     try:
         authorize_data_access(
             repo_root=repo_root, stage="S3", partitions=list(partitions),
             hypothesis_id=hypothesis_id, ledger=ledger)
     except GateRejected as e:
         raise RunRejected(str(e)) from e
-    fn = resolve_factory(config.screen_name, repo_root=repo_root)
-    bars = build_bars(_iter_tick_frames_bound(repo_root, partitions),
-                      config.timeframe_ms)
-    if not bars:
-        raise RunRejected("分区内没有可构建的 bar——无法向量化筛选")
-    import copy
-    signals = fn(bars, copy.deepcopy(config.screen_params))
-    outcomes = simulate_signals(
-        bars, signals, tick_size=spec.tick_size,
-        spread_ticks_pessimistic=spread_ticks_pessimistic,
-        max_hold_bars=max_hold_bars,
-        cost_ticks_roundturn=cost_ticks_roundturn,
-        holding_cost_ticks_per_bar=holding_cost_ticks_per_bar)
-    filled = [o for o in outcomes if o.entry_price is not None]
-    pnl = [o.pnl_ticks for o in filled]
-    reasons: dict[str, int] = {}
-    for o in filled:
-        reasons[o.exit_reason] = reasons.get(o.exit_reason, 0) + 1
-    net_mean = (sum(pnl) / len(pnl)) if pnl else None
     manifest = json.loads(
         (Path(repo_root) / "data" / "manifest.json").read_text())
-    payload = {
+    base_payload = {
         "vectorized_version": VECTORIZED_VERSION,
         "screen_version": SCREEN_VERSION,
         "config_hash": config_hash(config.canonical()),
+        # 绑定待消费的正式 S3 run 配置；重新登记/换配置后旧筛选不得放行。
+        "run_config_hash": registration["config_hash"],
         "data_manifest_hash": manifest["manifest_hash"],
         "partitions_read": sorted(partitions),
-        "n_bars": len(bars), "n_signals": len(signals),
-        "n_filled": len(filled), "exit_reasons": reasons,
-        "pnl_ticks_total": sum(pnl), "pnl_ticks_mean": net_mean,
         "cost_params": {"spread_ticks_pessimistic": spread_ticks_pessimistic,
                         "cost_ticks_roundturn": cost_ticks_roundturn,
                         "holding_cost_ticks_per_bar": holding_cost_ticks_per_bar,
                         "max_hold_bars": max_hold_bars},
+    }
+    try:
+        spec = load_symbol(repo_root / "symbols" / f"{config.symbol}.yaml")
+        fn = resolve_factory(config.screen_name, repo_root=repo_root)
+        bars = build_bars(_iter_tick_frames_bound(repo_root, partitions),
+                          config.timeframe_ms)
+        if not bars:
+            raise RunRejected("分区内没有可构建的 bar——无法向量化筛选")
+        import copy
+        signals = fn(bars, copy.deepcopy(config.screen_params))
+        outcomes = simulate_signals(
+            bars, signals, tick_size=spec.tick_size,
+            spread_ticks_pessimistic=spread_ticks_pessimistic,
+            max_hold_bars=max_hold_bars,
+            cost_ticks_roundturn=cost_ticks_roundturn,
+            holding_cost_ticks_per_bar=holding_cost_ticks_per_bar)
+        filled = [o for o in outcomes if o.entry_price is not None]
+        pnl = [o.pnl_ticks for o in filled]
+        reasons: dict[str, int] = {}
+        for o in filled:
+            reasons[o.exit_reason] = reasons.get(o.exit_reason, 0) + 1
+        net_mean = (sum(pnl) / len(pnl)) if pnl else None
+    except Exception as exc:
+        write_evidence(
+            runs_dir=runs_dir, ledger=ledger, trial_id=trial_id,
+            hypothesis_id=hypothesis_id, stage="S3", kind="vector_screen",
+            payload={**base_payload, "n_bars": 0, "n_signals": 0,
+                     "n_filled": 0, "exit_reasons": {},
+                     "pnl_ticks_total": 0, "pnl_ticks_mean": None,
+                     "net_expectation_positive": False,
+                     "error": f"{type(exc).__name__}: {exc}"})
+        raise
+    payload = {
+        **base_payload,
+        "n_bars": len(bars), "n_signals": len(signals),
+        "n_filled": len(filled), "exit_reasons": reasons,
+        "pnl_ticks_total": sum(pnl), "pnl_ticks_mean": net_mean,
         # §4 S3 晋级条件：悲观成本下净期望 > 0（这里给出结论字段，
         # 晋级判定仍以 S3 tick 级 run 为准——本证据只证明筛选做过且为正）
         "net_expectation_positive": bool(net_mean is not None and net_mean > 0),

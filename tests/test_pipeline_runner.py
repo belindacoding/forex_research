@@ -138,14 +138,23 @@ def _patch_env(monkeypatch, repo):
     monkeypatch.syspath_prepend(str(repo))
 
 
+def _register_s4(led, trial_id, cfg):
+    led.append({"trial_id": trial_id, "hypothesis_id": "H-001",
+                "stage": "S4", "config_hash": config_hash(cfg.canonical()),
+                "status": "registered"})
+
+
 def test_paranoid_clean_strategy_passes_with_macro_truncation(tmp_path, monkeypatch):
     repo, part, mpart = _repo_with_data(tmp_path)
     name = _install(repo, _CLEAN_STRAT, f"strat_clean_{tmp_path.name[-6:]}")
     _patch_env(monkeypatch, repo)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s3")
+    cfg = _cfg(name, mpart)
+    _register_s4(led, "T-p", cfg)
     report = run_paranoid_and_record(
         repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
-        trial_id="T-p", hypothesis_id="H-001", cfg=_cfg(name, mpart),
+        trial_id="T-p", hypothesis_id="H-001", cfg=cfg,
         partitions=[part], seeds={})
     assert report["passed"] and report["deterministic"]
     assert report["n_probes"] >= 1
@@ -155,15 +164,51 @@ def test_paranoid_clean_strategy_passes_with_macro_truncation(tmp_path, monkeypa
     assert row is not None
 
 
+def test_paranoid_requires_registration_and_reuses_single_evidence(
+        tmp_path, monkeypatch):
+    repo, part, mpart = _repo_with_data(tmp_path)
+    name = _install(repo, _CLEAN_STRAT, f"strat_once_{tmp_path.name[-6:]}")
+    _patch_env(monkeypatch, repo)
+    cfg = _cfg(name, mpart)
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s3")
+    kwargs = dict(
+        repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+        trial_id="T-once", hypothesis_id="H-001", cfg=cfg,
+        partitions=[part], seeds={})
+    with pytest.raises(RunRejected, match="必须先登记"):
+        run_paranoid_and_record(**kwargs)
+
+    _register_s4(led, "T-once", cfg)
+    report = run_paranoid_and_record(**kwargs)
+    assert report["passed"]
+    # 正式 runner 复用这份唯一证据，不再执行第二次 paranoid。
+    run_id = run_stage(
+        repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+        trial_id="T-once", hypothesis_id="H-001", stage="S4",
+        config=cfg, partitions=[part], seeds={})
+    assert (tmp_path / "runs" / run_id / "meta.json").exists()
+
+
 def test_paranoid_worker_cannot_read_data_dir(tmp_path, monkeypatch):
     repo, part, mpart = _repo_with_data(tmp_path)
     name = _install(repo, _DATA_READER_STRAT, f"strat_leak_{tmp_path.name[-6:]}")
     _patch_env(monkeypatch, repo)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s3")
+    cfg = _cfg(name)
+    _register_s4(led, "T-p", cfg)
     with pytest.raises(ParanoidFailed, match="禁读|paranoid 子进程"):
         run_paranoid_and_record(
             repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
-            trial_id="T-p", hypothesis_id="H-001", cfg=_cfg(name),
+            trial_id="T-p", hypothesis_id="H-001", cfg=cfg,
+            partitions=[part], seeds={})
+    row = led.evidence_entry("T-p", "S4", "paranoid")
+    assert row is not None
+    with pytest.raises(RunRejected, match="已产生过"):
+        run_paranoid_and_record(
+            repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+            trial_id="T-p", hypothesis_id="H-001", cfg=cfg,
             partitions=[part], seeds={})
 
 
@@ -186,10 +231,13 @@ def test_paranoid_checks_holdout_before_loading_data(tmp_path, monkeypatch):
     monkeypatch.setattr("engine.pipeline.runner._load_macro_bound",
                         must_not_read)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s3")
+    cfg = _cfg(name, mpart)
+    _register_s4(led, "T-p", cfg)
     with pytest.raises(RunRejected, match="holdout 锁定集"):
         run_paranoid_and_record(
             repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
-            trial_id="T-p", hypothesis_id="H-001", cfg=_cfg(name, mpart),
+            trial_id="T-p", hypothesis_id="H-001", cfg=cfg,
             partitions=[part], seeds={})
     assert not touched
 
@@ -203,12 +251,16 @@ def test_paranoid_detects_cross_process_nondeterminism(tmp_path, monkeypatch):
     name = _install(repo, _HASH_STRAT, f"strat_hash_{tmp_path.name[-6:]}")
     _patch_env(monkeypatch, repo)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s3")
+    cfg = _cfg(name)
     # hash("crucible") % 2 每进程 50/50——重试至两个进程分歧（≤10 次
     # 全同的概率 2^-10）；每次子进程对都独立
     for _ in range(10):
+        trial_id = f"T-h{_}"
+        _register_s4(led, trial_id, cfg)
         report = run_paranoid_and_record(
             repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
-            trial_id=f"T-h{_}", hypothesis_id="H-001", cfg=_cfg(name),
+            trial_id=trial_id, hypothesis_id="H-001", cfg=cfg,
             partitions=[part], seeds={})
         if not report["deterministic"]:
             break

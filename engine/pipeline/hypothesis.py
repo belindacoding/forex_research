@@ -10,15 +10,17 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from blake3 import blake3
 
 from engine.pipeline.state import STATUSES
 
-HYPOTHESIS_SCHEMA_VERSION = "hyp-1.1.0"  # 预注册六字段必须有非占位值
+HYPOTHESIS_SCHEMA_VERSION = "hyp-1.2.0"  # S1 后冻结预注册语义面
 
 KINDS = ("market_edge", "execution_diagnostic", "risk_control")
 
@@ -103,6 +105,27 @@ def _section_filled(text: str) -> bool:
     """章节非空且不是纯占位符。"""
     lines = [ln for ln in text.splitlines() if not _PLACEHOLDER_RE.match(ln)]
     return bool("".join(lines).strip())
+
+
+def preregistration_hash(path: Path) -> str:
+    """预注册不可变语义面的规范哈希。
+
+    frontmatter 的 ``status`` 是 ledger 镜像、``## 结论`` 是事后记录，
+    两者允许变化；其余 frontmatter 与正文在进入 S1 后全部冻结。使用解析
+    后结构而非原始字节，避免纯排版/YAML 注释变化被误判为改判。
+    """
+    hyp = parse_hypothesis(path)
+    front = {k: v for k, v in hyp.front.items() if k != "status"}
+    sections = {k: v for k, v in hyp.sections.items() if k != "结论"}
+    try:
+        raw = json.dumps(
+            {"front": front, "sections": sections},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            allow_nan=False).encode()
+    except (TypeError, ValueError) as e:
+        raise HypothesisError(
+            f"{path}: 预注册字段不可规范序列化: {e}") from e
+    return blake3(raw).hexdigest()
 
 
 def validate_hypothesis(path: Path, repo_root: Path | None = None) -> Hypothesis:

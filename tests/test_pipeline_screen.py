@@ -142,6 +142,9 @@ def test_vector_screen_checks_holdout_before_tick_read(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "engine.pipeline.screen._iter_tick_frames_bound", must_not_read)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-009", "s2")
+    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009", "stage": "S3",
+                "config_hash": "target", "status": "registered"})
     cfg = ScreenConfig(symbol="XAUUSD", screen_name=f"{mod}:signals")
     with pytest.raises(RunRejected, match="holdout 锁定集"):
         run_vector_screen(
@@ -161,6 +164,9 @@ def test_vector_screen_evidence_unblocks_s3_gate(tmp_path, monkeypatch):
     cfg = ScreenConfig(symbol="XAUUSD", screen_name=f"{mod}:signals")
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     seed_status(led, "H-009", "s2")
+    run_cfg = {"strategy": "x"}
+    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009", "stage": "S3",
+                "config_hash": config_hash(run_cfg), "status": "registered"})
     payload = run_vector_screen(
         repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
         trial_id="T-s3", hypothesis_id="H-009", config=cfg,
@@ -169,13 +175,68 @@ def test_vector_screen_evidence_unblocks_s3_gate(tmp_path, monkeypatch):
         max_hold_bars=3)
     assert payload["n_signals"] >= 1
     assert "net_expectation_positive" in payload
-    run_cfg = {"strategy": "x"}
     manifest = json.loads((repo / "data" / "manifest.json").read_text())
-    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009", "stage": "S3",
-                "config_hash": config_hash(run_cfg), "status": "registered"})
     ctx = start_run(repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
                     trial_id="T-s3", hypothesis_id="H-009", stage="S3",
                     config=run_cfg,
                     data_manifest_hash=manifest["manifest_hash"],
                     partitions_read=[part], seeds={})
     ctx.__exit__(RuntimeError, RuntimeError("abort"), None)
+
+
+def test_vector_screen_requires_registration_and_is_single_attempt(
+        tmp_path, monkeypatch):
+    repo, part = _repo_with_data(tmp_path, n_minutes=10)
+    mod = _install(repo, monkeypatch)
+    cfg = ScreenConfig(symbol="XAUUSD", screen_name=f"{mod}:signals")
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-009", "s2")
+
+    kwargs = dict(
+        repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+        trial_id="T-s3", hypothesis_id="H-009", config=cfg,
+        partitions=[part], spread_ticks_pessimistic=5,
+        cost_ticks_roundturn=2, holding_cost_ticks_per_bar=0.0,
+        max_hold_bars=3)
+    with pytest.raises(RunRejected, match="必须先登记"):
+        run_vector_screen(**kwargs)
+
+    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009",
+                "stage": "S3", "config_hash": "target-a",
+                "status": "registered"})
+    payload = run_vector_screen(**kwargs)
+    assert payload["run_config_hash"] == "target-a"
+    with pytest.raises(RunRejected, match="已产生过|不得重复"):
+        run_vector_screen(**kwargs)
+
+
+def test_vector_evidence_invalid_after_target_config_changes(
+        tmp_path, monkeypatch):
+    from engine.backtest.run import start_run
+
+    repo, part = _repo_with_data(tmp_path, n_minutes=10)
+    mod = _install(repo, monkeypatch)
+    screen_cfg = ScreenConfig(
+        symbol="XAUUSD", screen_name=f"{mod}:signals")
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-009", "s2")
+    cfg_a, cfg_b = {"strategy": "a"}, {"strategy": "b"}
+    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009",
+                "stage": "S3", "config_hash": config_hash(cfg_a),
+                "status": "registered"})
+    run_vector_screen(
+        repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+        trial_id="T-s3", hypothesis_id="H-009", config=screen_cfg,
+        partitions=[part], spread_ticks_pessimistic=5,
+        cost_ticks_roundturn=2, holding_cost_ticks_per_bar=0.0,
+        max_hold_bars=3)
+    led.append({"trial_id": "T-s3", "hypothesis_id": "H-009",
+                "stage": "S3", "config_hash": config_hash(cfg_b),
+                "status": "registered"})
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
+    with pytest.raises(RunRejected, match="run config_hash"):
+        start_run(
+            repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+            trial_id="T-s3", hypothesis_id="H-009", stage="S3",
+            config=cfg_b, data_manifest_hash=manifest["manifest_hash"],
+            partitions_read=[part], seeds={})

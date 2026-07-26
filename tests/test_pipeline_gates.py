@@ -1,4 +1,4 @@
-"""M5：run 协议阶段闸门（run-1.5.0）——状态机查询、阶段前置证据、
+"""M5：run 协议阶段闸门（run-1.8.0）——状态机查询、阶段前置证据、
 holdout 分区锁。每条新机制都配拒绝路径（验收要求）。"""
 
 import json
@@ -217,16 +217,37 @@ def test_s5_requires_holdout_unlock_and_meta_reference(tmp_path):
     ctx.__exit__(RuntimeError, RuntimeError("abort"), None)
 
 
+def test_s5_holdout_use_is_consumed_by_first_attempt(tmp_path):
+    repo = git_repo(tmp_path)
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s4")
+    _register(led, trial="T-first", stage="S5")
+    led.unlock_holdout("H-001")
+    first = _start(repo, tmp_path / "runs", led, trial_id="T-first",
+                   stage="S5")
+    first.__exit__(RuntimeError, RuntimeError("failed after unlock"), None)
+
+    _register(led, trial="T-second", stage="S5")
+    with pytest.raises(RunRejected, match="使用权已.*消费|不得重复 S5"):
+        _start(repo, tmp_path / "runs", led, trial_id="T-second",
+               stage="S5")
+    assert led.latest("T-second")["status"] == "registered"
+
+
 # ---------- holdout 分区锁 ----------
 
 def _repo_with_holdout_manifest(tmp_path):
     repo = git_repo(tmp_path)
     (repo / "data").mkdir()
     part = "curated/ticks/XAUUSD/2026/07.parquet"
+    old = "curated/ticks/XAUUSD/2025/07.parquet"
     (repo / "data" / "manifest.json").write_text(json.dumps({
-        "version": 1, "files": {part: {"blake3": "x", "size": 1}},
+        "version": 1, "files": {
+            part: {"blake3": "x", "size": 1},
+            old: {"blake3": "y", "size": 1}},
         "manifest_hash": "h",
-        "holdout": {"XAUUSD": {"locked_from_ts_utc_ms": 0,
+        "holdout": {"XAUUSD": {
+                               "locked_from_ts_utc_ms": 1754006400000,
                                "locked_partitions": [part],
                                "declared_on": "2026-07-26"}}}))
     import subprocess
@@ -234,11 +255,11 @@ def _repo_with_holdout_manifest(tmp_path):
                    capture_output=True)
     subprocess.run(["git", "commit", "-qm", "m"], cwd=repo, check=True,
                    capture_output=True)
-    return repo, part
+    return repo, part, old
 
 
 def test_locked_partition_rejected_outside_s5(tmp_path):
-    repo, part = _repo_with_holdout_manifest(tmp_path)
+    repo, part, _ = _repo_with_holdout_manifest(tmp_path)
     runs = tmp_path / "runs"
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     seed_status(led, "H-001", "s2")
@@ -250,7 +271,7 @@ def test_locked_partition_rejected_outside_s5(tmp_path):
 
 
 def test_locked_partition_allowed_in_unlocked_s5(tmp_path):
-    repo, part = _repo_with_holdout_manifest(tmp_path)
+    repo, part, _ = _repo_with_holdout_manifest(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
     seed_status(led, "H-001", "s4")
     _register(led, stage="S5")
@@ -258,6 +279,20 @@ def test_locked_partition_allowed_in_unlocked_s5(tmp_path):
     ctx = _start(repo, tmp_path / "runs", led, stage="S5",
                  partitions_read=[part])
     ctx.__exit__(RuntimeError, RuntimeError("abort"), None)
+
+
+def test_s5_rejects_in_sample_or_mixed_tick_windows(tmp_path):
+    repo, holdout, old = _repo_with_holdout_manifest(tmp_path)
+    for suffix, parts, message in (
+            ("is", [old], "必须读取.*holdout"),
+            ("mixed", [old, holdout], "只能来自 holdout")):
+        led = TrialLedger(tmp_path / f"ledger-{suffix}" / "trials.jsonl")
+        seed_status(led, "H-001", "s4")
+        _register(led, stage="S5")
+        led.unlock_holdout("H-001")
+        with pytest.raises(RunRejected, match=message):
+            _start(repo, tmp_path / f"runs-{suffix}", led, stage="S5",
+                   partitions_read=parts)
 
 
 # ---------- 证据文件缺失 ----------

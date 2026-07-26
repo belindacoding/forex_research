@@ -64,39 +64,40 @@ def _hyp_file(tmp_path: Path, hid="H-101", status="backlog") -> Path:
 
 def test_record_transition_legality_and_run_evidence(tmp_path):
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    led.record_transition("H-101", "s1", "dochash")
+    led.record_transition("H-101", "s1", "dochash", prereg_hash="pre")
     assert led.pipeline_status("H-101") == "s1"
     # 跳级在 ledger 层拒绝
     with pytest.raises(LedgerError, match="非法迁移|不可跳级"):
-        led.record_transition("H-101", "s3", "dochash")
+        led.record_transition("H-101", "s3", "dochash", prereg_hash="pre")
     # s1 → s2 需要 S2 completed run 佐证
     with pytest.raises(LedgerError, match="completed run"):
-        led.record_transition("H-101", "s2", "dochash")
+        led.record_transition("H-101", "s2", "dochash", prereg_hash="pre")
     led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
                 "config_hash": "c", "status": "registered"})
     led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
                 "config_hash": "c", "status": "completed", "run_id": "r1"})
-    led.record_transition("H-101", "s2", "dochash")
+    led.record_transition("H-101", "s2", "dochash", prereg_hash="pre")
     assert led.pipeline_status("H-101") == "s2"
 
 
 def test_s5_reset_invalidates_old_stage_runs(tmp_path):
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    led.record_transition("H-101", "s1", "h")
+    led.record_transition("H-101", "s1", "h", prereg_hash="pre")
     for stage, status in (("S2", "s2"), ("S3", "s3"), ("S4", "s4"),
                           ("S5", "s5")):
         led.append({"trial_id": f"T-{stage}", "hypothesis_id": "H-101",
                     "stage": stage, "config_hash": "c",
                     "status": "completed", "run_id": f"r-{stage}"})
-        led.record_transition("H-101", status, "h")
+        led.record_transition("H-101", status, "h", prereg_hash="pre")
 
-    led.record_transition("H-101", "s3", "new-risk")
+    led.record_transition("H-101", "s3", "new-risk", prereg_hash="pre")
     with pytest.raises(LedgerError, match="S4 completed run"):
-        led.record_transition("H-101", "s4", "new-risk")
+        led.record_transition("H-101", "s4", "new-risk",
+                              prereg_hash="pre")
     led.append({"trial_id": "T-S4-new", "hypothesis_id": "H-101",
                 "stage": "S4", "config_hash": "new",
                 "status": "completed", "run_id": "r-S4-new"})
-    led.record_transition("H-101", "s4", "new-risk")
+    led.record_transition("H-101", "s4", "new-risk", prereg_hash="pre")
 
 
 def test_holdout_unlock_once_rejected_at_ledger_layer(tmp_path):
@@ -164,6 +165,23 @@ def test_transition_writes_mirror_and_rejects_illegal(tmp_path, monkeypatch):
     assert sync_status_mirror(repo_root=repo, ledger=led,
                               hypothesis_id="H-101") == "s1"
     assert "status: s1" in p.read_text()
+
+    # S1 后判定标准冻结：事后改阈值不能借已有 S2 run 晋级；结论/status
+    # 仍是合法可变镜像面。
+    led.append({"trial_id": "T-s2", "hypothesis_id": "H-101", "stage": "S2",
+                "config_hash": "c", "status": "completed", "run_id": "r-s2"})
+    p.write_text(p.read_text().replace("样本量下限：500", "样本量下限：501"))
+    with pytest.raises(TransitionError, match="预注册内容在 S1 后被改动"):
+        transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
+                   to_status="s2")
+    p.write_text(p.read_text().replace("样本量下限：501", "样本量下限：500"))
+    transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
+               to_status="s2")
+    p.write_text(p.read_text().replace(
+        "<由 run_id 支撑。被证伪时记录证据与日期，不要删除。>",
+        "run_id: r-s2；S2 条件分布符合预注册方向。"))
+    assert sync_status_mirror(repo_root=repo, ledger=led,
+                              hypothesis_id="H-101") == "s2"
 
 
 def test_sync_requires_transition_record(tmp_path):

@@ -107,6 +107,16 @@ class TrialLedger:
                 raise LedgerError(
                     f"trial {trial_id!r}（config_hash={config_hash[:12]}…，"
                     f"{hypothesis_id}/{stage}）未登记或登记已被消耗")
+            if stage == "S5":
+                unlock = self.holdout_unlock_entry(hypothesis_id)
+                if unlock is None:
+                    raise LedgerError(
+                        f"{hypothesis_id} 尚未解锁 holdout，不能启动 S5")
+                prior = self.holdout_use_entry(hypothesis_id)
+                if prior is not None:
+                    raise LedgerError(
+                        f"{hypothesis_id} 的单次 holdout 使用权已被 "
+                        f"trial {prior['trial_id']!r} 消费——不得重复 S5")
             self._append_locked(fd, entry)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -173,7 +183,8 @@ class TrialLedger:
         )
 
     def record_transition(self, hypothesis_id: str, to_status: str,
-                          doc_hash: str) -> dict:
+                          doc_hash: str,
+                          prereg_hash: str | None = None) -> dict:
         """登记一次状态迁移（锁内验证合法性 + 阶段 run 佐证）。
         doc_hash = 迁移时 hypothesis 文件内容的 blake3（镜像溯源）。"""
         from engine.pipeline.state import (STATUS_NEEDS_COMPLETED_RUN,
@@ -185,6 +196,14 @@ class TrialLedger:
                 check_transition(current, to_status)
             except Exception as e:
                 raise LedgerError(str(e)) from e
+            if to_status == "s1" and not prereg_hash:
+                raise LedgerError(
+                    f"{hypothesis_id} 进入 S1 必须固化 prereg_hash")
+            if current != "backlog":
+                frozen = led.preregistration_hash(hypothesis_id)
+                if frozen is not None and prereg_hash != frozen:
+                    raise LedgerError(
+                        f"{hypothesis_id} 当前预注册哈希与 S1 冻结值不符")
             need_stage = STATUS_NEEDS_COMPLETED_RUN.get(to_status)
             # s5→s3 是“带新风险配置回到 S4 待重跑”的控制回退，不是再次
             # 宣称 S3 刚通过；其后的 s3→s4 才必须看到回退之后的新 S4 run。
@@ -198,10 +217,21 @@ class TrialLedger:
                     "佐证——先跑出产物"
                     "（铁律 3：结论必须是产物）")
 
-        return self.append_checked(
-            {"trial_id": f"pipeline:{hypothesis_id}",
-             "hypothesis_id": hypothesis_id, "stage": to_status,
-             "config_hash": doc_hash, "status": "transition"}, _check)
+        entry = {"trial_id": f"pipeline:{hypothesis_id}",
+                 "hypothesis_id": hypothesis_id, "stage": to_status,
+                 "config_hash": doc_hash, "status": "transition"}
+        if prereg_hash is not None:
+            entry["prereg_hash"] = prereg_hash
+        return self.append_checked(entry, _check)
+
+    def preregistration_hash(self, hypothesis_id: str) -> str | None:
+        """S1 transition 固化的预注册语义哈希。"""
+        for e in self.entries():
+            if (e["status"] == "transition"
+                    and e["hypothesis_id"] == hypothesis_id
+                    and e["stage"] == "s1"):
+                return e.get("prereg_hash")
+        return None
 
     def has_holdout_unlock(self, hypothesis_id: str) -> bool:
         return self.holdout_unlock_entry(hypothesis_id) is not None
@@ -210,6 +240,20 @@ class TrialLedger:
         for e in self.entries():
             if (e["status"] == "holdout_unlocked"
                     and e["hypothesis_id"] == hypothesis_id):
+                return e
+        return None
+
+    def holdout_use_entry(self, hypothesis_id: str) -> dict | None:
+        """首次启动的 S5 run（``running`` 行）即消费单次 holdout 使用权。
+
+        只认 running 而不是 completed/failed，避免同一 run 的生命周期多行
+        被误计为多次使用；消费发生在 ``consume_registration`` 的 ledger
+        排他锁内，因此并发 S5 也只能有一个胜者。
+        """
+        for e in self.entries():
+            if (e["status"] == "running"
+                    and e["hypothesis_id"] == hypothesis_id
+                    and e["stage"] == "S5"):
                 return e
         return None
 
@@ -236,15 +280,23 @@ class TrialLedger:
                         stage: str, kind: str, path: str,
                         content_hash: str) -> dict:
         """证据工件登记：config_hash = 工件内容 blake3。闸门核验时重算
-        文件哈希对照本行——事后改写证据文件必被检出。"""
-        return self.append(
+        文件哈希对照本行——事后改写证据文件必被检出。同一 trial/kind
+        只允许一次证据尝试；换参数或重跑必须新登记 trial，防止只保留
+        多次筛选/paranoid 中成功的一次。"""
+        def _check(led: "TrialLedger") -> None:
+            if led.evidence_entry(trial_id, stage, kind) is not None:
+                raise LedgerError(
+                    f"trial {trial_id!r} 已有 {stage}/{kind} 证据——"
+                    "同一登记不得重复试验；请使用新 trial_id")
+
+        return self.append_checked(
             {"trial_id": f"evidence:{kind}:{trial_id}",
              "hypothesis_id": hypothesis_id, "stage": stage,
              "config_hash": content_hash, "status": "evidence",
-             "evidence_kind": kind, "evidence_path": path})
+             "evidence_kind": kind, "evidence_path": path}, _check)
 
     def evidence_entry(self, trial_id: str, stage: str, kind: str) -> dict | None:
-        """该 trial 在该阶段的最新证据行（同 trial 重跑证据以最后一条为准）。"""
+        """该 trial 在该阶段的证据行（写入层保证至多一条）。"""
         out = None
         for e in self.entries():
             if (e["status"] == "evidence"

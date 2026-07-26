@@ -39,7 +39,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.fills import FILL_MODEL_VERSION
 from engine.ledger import LedgerError, TrialLedger
 
-RUN_PROTOCOL_VERSION = "run-1.5.0"   # 1.5.0: 阶段证据绑定 hypothesis /
+RUN_PROTOCOL_VERSION = "run-1.8.0"   # 1.8.0: tick 分区必须匹配 config.symbol
+                                      # 1.7.0: S5 必须使用非空纯 holdout tick 集
+                                      # 1.6.0: 证据先登记且单次；S5 holdout
+                                      # 使用权在 ledger 锁内原子消费
+                                      # 1.5.0: 阶段证据绑定 hypothesis /
                                       # manifest / partitions / run seed 身份；
                                       # 数据读取前 holdout fail-closed
                                       # 1.4.0: 状态机查询 + S3/S4/S5 证据闸门
@@ -508,7 +512,7 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     重复 run 在**消费前**拒绝——否则新登记会永久停在 running
     （Codex 四审 2026-07-25）。
 
-    M5（run-1.5.0）：stage 白名单从字符串集合升级为**状态机查询** +
+    M5（run-1.7.0）：stage 白名单从字符串集合升级为**状态机查询** +
     阶段前置证据闸门（S3 向量化证据 / S4 paranoid 报告 / S5 holdout
     解锁）+ holdout 分区锁——全部在消费登记之前，fail-closed。"""
     from engine.pipeline.gates import (GateRejected, check_holdout_partitions,
@@ -629,9 +633,6 @@ def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str
         entry = manifest["files"].get(part)
         if entry is None:
             raise RunRejected(f"分区 {part!r} 未在 manifest 登记")
-        fpath = repo_root / "data" / part
-        if file_blake3(fpath) != entry["blake3"]:
-            raise RunRejected(f"分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
 
     def tick_stream():
         # 逐分区流式产出（一次只驻留一个月），不做全量物化排序——
@@ -651,6 +652,24 @@ def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str
                 yield Tick(t, b, a)
 
     return tick_stream(), manifest["manifest_hash"]
+
+
+def validate_tick_partitions(partitions: list[str], symbol: str) -> None:
+    """行情入口必须是非空且全部属于 config 声明的 symbol。
+
+    只做 manifest 哈希绑定仍可能把 EURUSD tick 喂给 XAUUSD 的 registry /
+    tick value / trading hours，得到形式可复现但经济语义完全错误的产物。
+    """
+    if not partitions:
+        raise RunRejected("tick partitions 不得为空")
+    if len(set(partitions)) != len(partitions):
+        raise RunRejected(
+            "tick partitions 含重复项——重复读取会双重计算行情")
+    prefix = f"curated/ticks/{symbol}/"
+    bad = [p for p in partitions if not p.startswith(prefix)]
+    if bad:
+        raise RunRejected(
+            f"tick 分区与 config.symbol={symbol!r} 不符: {sorted(bad)}")
 
 
 def _iter_tick_frames_bound(
@@ -801,6 +820,7 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
 
     if not isinstance(config, RunConfig):
         raise RunRejected("config 必须是 RunConfig（pydantic）实例")
+    validate_tick_partitions(partitions, config.symbol)
     from engine.pipeline.gates import GateRejected, authorize_data_access
     try:
         authorize_data_access(
@@ -810,13 +830,16 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     except GateRejected as e:
         raise RunRejected(str(e)) from e
     ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
-    feature_frames, macro_parts = _load_macro_bound(repo_root, config.features)
+    macro_parts = list(dict.fromkeys(config.features.values()))
 
     with start_run(repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
                    trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
                    config=config.canonical(), data_manifest_hash=data_manifest_hash,
                    partitions_read=list(partitions) + macro_parts,
                    seeds=seeds) as ctx:
+        # 正式消费登记（S5 同时原子消费单次 holdout 使用权）后才读取数据。
+        # 数据损坏/缺失会留下 failed 生命周期，而不是一次未登记的试跑。
+        feature_frames, _ = _load_macro_bound(repo_root, config.features)
         # 模块 import、策略构造与引擎构建全部发生在 start_run **之后**
         # ——apply_seeds 已施加，模块顶层/构造期消耗随机数也可复现
         # （A′ 第 3 项）。params 深拷贝：工厂改自己的副本，不影响快照。

@@ -66,6 +66,10 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
         if ev.get("net_expectation_positive") is not True:
             raise GateRejected(
                 "向量化筛选在悲观成本下净期望不为正——不得进入 S3")
+        if ev.get("run_config_hash") != config_hash:
+            raise GateRejected(
+                "向量化筛选证据绑定的 run config_hash 与本次 run 不符——"
+                "不得用其他策略/参数的筛选结果放行")
         _check_data_binding(ev, data_manifest_hash=data_manifest_hash,
                             partitions=partitions, label="向量化筛选",
                             tick_partitions_only=True)
@@ -109,9 +113,50 @@ def check_stage_entry(*, stage: str, hypothesis_id: str, trial_id: str,
             raise GateRejected(
                 f"S5 run 必须引用 {hypothesis_id} 的 holdout 解锁 ledger 记录"
                 "——先 `crucible unlock-holdout`（§8.3；每 hypothesis 仅一次）")
+        used = ledger.holdout_use_entry(hypothesis_id)
+        if used is not None:
+            raise GateRejected(
+                f"{hypothesis_id} 的单次 holdout 使用权已由 "
+                f"trial {used['trial_id']!r} 消费——不得重复 S5")
         extra["holdout_unlock_ts"] = row.get("ts")
 
     return extra
+
+
+def check_evidence_production_entry(
+        *, stage: str, hypothesis_id: str, trial_id: str,
+        ledger: TrialLedger, config_hash: str | None = None) -> dict:
+    """证据计算也属于试验：执行前必须已有当前阶段的待消费登记。
+
+    vector screen 与 paranoid 都可能被反复试到“碰巧通过”；若只在成功后
+    登记，DSR 的 N 会被系统性低报。这里不消费登记（正式 run 才消费），
+    但把每次证据尝试绑定到唯一 trial；写证据层另禁止同 trial 重试。
+    """
+    try:
+        required = pstate.required_status_for_stage(stage)
+    except pstate.IllegalTransition as e:
+        raise GateRejected(str(e)) from e
+    status = ledger.pipeline_status(hypothesis_id)
+    if status != required:
+        raise GateRejected(
+            f"{stage} 证据要求 {hypothesis_id} 当前状态为 {required!r}，"
+            f"实际为 {status or 'backlog'!r}")
+    row = ledger.latest(trial_id)
+    if (row is None or row.get("status") != "registered"
+            or row.get("hypothesis_id") != hypothesis_id
+            or row.get("stage") != stage):
+        raise GateRejected(
+            f"证据计算前必须先登记待消费的 {hypothesis_id}/{stage} "
+            f"trial {trial_id!r}（铁律 4）")
+    if config_hash is not None and row.get("config_hash") != config_hash:
+        raise GateRejected(
+            f"trial {trial_id!r} 的登记 config_hash 与证据配置不符")
+    if ledger.evidence_entry(trial_id, stage, (
+            "vector_screen" if stage == "S3" else "paranoid")) is not None:
+        raise GateRejected(
+            f"trial {trial_id!r} 已产生过 {stage} 证据——"
+            "重试或换参数必须新登记 trial")
+    return row
 
 
 def _check_data_binding(ev: dict, *, data_manifest_hash: str,
@@ -135,18 +180,36 @@ def _check_data_binding(ev: dict, *, data_manifest_hash: str,
 def check_holdout_partitions(*, stage: str, partitions: list[str],
                              manifest: dict, hypothesis_id: str,
                              ledger: TrialLedger) -> None:
-    """holdout 数据锁：锁定分区只有 S5（且已解锁）可读。"""
-    from engine.stats.holdout import locked_overlap
-    hit = locked_overlap(manifest, partitions)
-    if not hit:
+    """holdout 数据锁。
+
+    非 S5 不得触碰锁定 tick；S5 则必须读取非空且**纯 holdout** 的 tick
+    分区集，不能用样本内窗口冒充 OOS，也不能混入样本内稀释衰减。
+    """
+    from engine.stats.holdout import effective_holdout_blocks
+
+    locked: set[str] = set()
+    for block in effective_holdout_blocks(manifest).values():
+        locked.update(block["locked_partitions"])
+    tick_parts = {p for p in partitions if p.startswith("curated/ticks/")}
+    hit = locked & tick_parts
+    if stage == "S5":
+        if not tick_parts or not hit:
+            raise GateRejected(
+                "S5 必须读取 manifest 锁定的 holdout tick 分区——"
+                "样本内窗口不能冒充 OOS")
+        outside = tick_parts - locked
+        if outside:
+            raise GateRejected(
+                f"S5 tick 输入只能来自 holdout；发现样本内分区 "
+                f"{sorted(outside)}")
+        if not ledger.has_holdout_unlock(hypothesis_id):
+            raise GateRejected(
+                f"S5 读取 holdout 分区 {sorted(hit)} 前必须先解锁（§8.3）")
         return
-    if stage != "S5":
+    if hit:
         raise GateRejected(
             f"分区 {sorted(hit)} 在 holdout 锁定集内——非 S5 阶段不得读取"
             "（§8.3：holdout 单次解锁，防参数选择后重复使用样本外数据）")
-    if not ledger.has_holdout_unlock(hypothesis_id):
-        raise GateRejected(
-            f"S5 读取 holdout 分区 {sorted(hit)} 前必须先解锁（§8.3）")
 
 
 def authorize_data_access(*, repo_root: Path, stage: str,

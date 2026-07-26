@@ -103,18 +103,33 @@ def test_illegal_transition_row_caught_in_ci_verify(tmp_path):
 def test_duplicate_holdout_rows_caught_in_ci_verify(tmp_path):
     lpath = tmp_path / "trials.jsonl"
     led = TrialLedger(lpath)
-    led.record_transition("H-007", "s1", "-")
+    led.record_transition("H-007", "s1", "-", prereg_hash="pre")
     for stage, status in (("S2", "s2"), ("S3", "s3"), ("S4", "s4")):
         led.append({"trial_id": f"T-{stage}", "hypothesis_id": "H-007",
                     "stage": stage, "config_hash": "-",
                     "status": "completed", "run_id": f"r-{stage}"})
-        led.record_transition("H-007", status, "-")
+        led.record_transition("H-007", status, "-", prereg_hash="pre")
     for _ in range(2):
         led.append({"trial_id": "holdout:H-007", "hypothesis_id": "H-007",
                     "stage": "S5", "config_hash": "-",
                     "status": "holdout_unlocked"})
     r = _run("--ledger", str(lpath), "--verify-only")
     assert r.returncode == 1 and "重复 holdout 解锁" in r.stdout
+
+
+def test_prereg_hash_rewrite_caught_in_ci_verify(tmp_path):
+    lpath = tmp_path / "trials.jsonl"
+    led = TrialLedger(lpath)
+    led.record_transition("H-007", "s1", "-", prereg_hash="frozen")
+    led.append({"trial_id": "T-S2", "hypothesis_id": "H-007",
+                "stage": "S2", "config_hash": "-",
+                "status": "completed", "run_id": "r-S2"})
+    # 绕过 record_transition 直接伪造一个换过预注册内容的合法目标状态。
+    led.append({"trial_id": "pipeline:H-007", "hypothesis_id": "H-007",
+                "stage": "s2", "config_hash": "-", "status": "transition",
+                "prereg_hash": "rewritten"})
+    r = _run("--ledger", str(lpath), "--verify-only")
+    assert r.returncode == 1 and "prereg_hash" in r.stdout
 
 
 def test_missing_anchor_requires_explicit_bootstrap(tmp_path):

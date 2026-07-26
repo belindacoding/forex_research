@@ -17,7 +17,8 @@ from pathlib import Path
 from blake3 import blake3
 
 from engine.ledger import TrialLedger
-from engine.pipeline.hypothesis import validate_hypothesis
+from engine.pipeline.hypothesis import (preregistration_hash,
+                                        validate_hypothesis)
 from engine.pipeline.state import check_transition
 
 _STATUS_LINE = re.compile(r"^status:\s*\S+.*$", re.MULTILINE)
@@ -53,13 +54,25 @@ def transition(*, repo_root: Path, ledger: TrialLedger, hypothesis_id: str,
         raise TransitionError(f"hypothesis 文件不存在: {path}")
 
     current = ledger.pipeline_status(hypothesis_id) or "backlog"
+    current_prereg = preregistration_hash(path)
+    if current != "backlog":
+        frozen = ledger.preregistration_hash(hypothesis_id)
+        if frozen is None:
+            raise TransitionError(
+                f"{hypothesis_id} 的 S1 ledger 行缺 prereg_hash——"
+                "无法证明预注册内容未被事后改写")
+        if current_prereg != frozen:
+            raise TransitionError(
+                f"{hypothesis_id} 的预注册内容在 S1 后被改动——"
+                "判定标准、假设与结构断点方案均已冻结；仅 status/结论可变")
     check_transition(current, to_status)          # 早失败（友好报错）；权威判定仍在 ledger 锁内
     if to_status == "s1":
         validate_hypothesis(path, repo_root=repo_root)   # 不过直接抛，不落账
 
     new_bytes = _rewrite_status(path, to_status)
-    row = ledger.record_transition(hypothesis_id, to_status,
-                                   blake3(new_bytes).hexdigest())
+    row = ledger.record_transition(
+        hypothesis_id, to_status, blake3(new_bytes).hexdigest(),
+        prereg_hash=current_prereg)
     path.write_bytes(new_bytes)                   # 落账成功后写镜像
     return row
 
