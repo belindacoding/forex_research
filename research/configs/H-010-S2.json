@@ -1,0 +1,43 @@
+{
+  "symbol": "XAUUSD",
+  "screen_name": "research.s2_descriptive_screens:h010_analysis",
+  "screen_params": {
+    "hypothesis_id": "H-010",
+    "market_tz": "Europe/London",
+    "tick_size": 0.01,
+    "lookback_bars": 16,
+    "minimum_breakout_ticks": 1,
+    "failure_horizon_bars": 4,
+    "windows": [
+      {
+        "name": "liquidity_trough_treatment",
+        "cohort": "treatment",
+        "start_minute": 360,
+        "end_minute": 480
+      },
+      {
+        "name": "london_open_control",
+        "cohort": "control",
+        "start_minute": 480,
+        "end_minute": 600
+      }
+    ],
+    "covid_liquidity": {
+      "start": "2020-02-24",
+      "end": "2020-05-31"
+    },
+    "primary_segments": [
+      "pre_covid",
+      "post_covid"
+    ],
+    "frozen_s2_criteria": {
+      "min_samples_per_group": 500,
+      "direction": "positive",
+      "max_p_value": 0.01,
+      "n_permutations": 10000,
+      "seed": 1010
+    }
+  },
+  "features": {},
+  "timeframe_ms": 900000
+}

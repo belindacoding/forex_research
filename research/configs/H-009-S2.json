@@ -1,0 +1,55 @@
+{
+  "symbol": "XAUUSD",
+  "screen_name": "research.s2_descriptive_screens:h009_analysis",
+  "screen_params": {
+    "hypothesis_id": "H-009",
+    "market_tz": "America/New_York",
+    "tick_size": 0.01,
+    "lookback_bars": 12,
+    "minimum_breakout_ticks": 1,
+    "failure_horizon_bars": 6,
+    "windows": [
+      {
+        "name": "pre_maintenance_treatment",
+        "cohort": "treatment",
+        "start_minute": 990,
+        "end_minute": 1020
+      },
+      {
+        "name": "pre_maintenance_control",
+        "cohort": "control",
+        "start_minute": 930,
+        "end_minute": 960
+      },
+      {
+        "name": "post_maintenance_treatment",
+        "cohort": "treatment",
+        "start_minute": 1080,
+        "end_minute": 1110
+      },
+      {
+        "name": "post_maintenance_control",
+        "cohort": "control",
+        "start_minute": 1140,
+        "end_minute": 1170
+      }
+    ],
+    "covid_liquidity": {
+      "start": "2020-02-24",
+      "end": "2020-05-31"
+    },
+    "primary_segments": [
+      "pre_covid",
+      "post_covid"
+    ],
+    "frozen_s2_criteria": {
+      "min_samples_per_group": 500,
+      "direction": "positive",
+      "max_p_value": 0.01,
+      "n_permutations": 10000,
+      "seed": 1009
+    }
+  },
+  "features": {},
+  "timeframe_ms": 300000
+}
