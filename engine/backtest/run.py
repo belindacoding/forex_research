@@ -311,12 +311,15 @@ class RunContext:
         metrics 必含关键键——单列杂表冒充产物不能 completed
         （Codex 五审 2026-07-25）。"""
         import polars as pl
-        from engine.backtest.artifacts import _DEC_SCHEMA, _EQ_SCHEMA, _TRD_SCHEMA
+        from engine.backtest.artifacts import (_ACCT_SCHEMA, _DEC_SCHEMA,
+                                               _EQ_SCHEMA, _TRD_SCHEMA)
         expected_cols = {
             "decisions.parquet": set(_DEC_SCHEMA),
             "trades.parquet": set(_TRD_SCHEMA),
             "equity.parquet": set(_EQ_SCHEMA),
-            "account_events.parquet": set(_EQ_SCHEMA),
+            # M4 三审：account_events = 五列事件路径（含 open_fill_count /
+            # open_position_count），与 equity 分化
+            "account_events.parquet": set(_ACCT_SCHEMA),
         }
         for name in REQUIRED_ARTIFACTS:
             p = self.tmp_dir / name

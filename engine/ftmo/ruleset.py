@@ -16,22 +16,27 @@
 
 from __future__ import annotations
 
-from datetime import date
+import re
+from datetime import date, datetime
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
-from typing import Literal
+from types import MappingProxyType
+from typing import Literal, Mapping
 
 import yaml
 from blake3 import blake3
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from engine.backtest.run import canonical_json_bytes
 from engine.clock.timebase import parse_wall_tz
 
-FTMO_RULESET_SCHEMA_VERSION = "frs-1.1.0"   # 1.1.0: strict 类型（bool/str 不再
-                                             # 静默转数值）、tuple 不可变容器
-                                             # （M4 二审 2026-07-26）
+FTMO_RULESET_SCHEMA_VERSION = "frs-1.2.0"   # 1.2.0: verified_on 只收 date/ISO 串
+                                             # （Unix 整数曾被 lax 解析）、
+                                             # source_url 只收 HTTP(S) 列表、
+                                             # restrictions 真不可变
+                                             # （M4 三审 2026-07-26）
+                                             # 1.1.0: strict 类型、tuple 容器
 
 VERIFIED_ON_MAX_AGE_DAYS = 90
 
@@ -112,10 +117,39 @@ class PhaseRules(_StrictModel):
 
 class Ruleset(_StrictModel):
     ruleset_id: str = Field(min_length=1)
-    verified_on: date = Field(strict=False)          # 允许 "2026-07-25" ISO 串
-    source_url: tuple[str, ...] = Field(min_length=1, strict=False)
+    verified_on: date
+    source_url: tuple[str, ...] = Field(min_length=1)
     phases: tuple[PhaseRules, ...] = Field(min_length=1, strict=False)
-    restrictions: dict = Field(default_factory=dict)
+    restrictions: Mapping[str, object] = Field(
+        default_factory=lambda: MappingProxyType({}), strict=False)
+
+    @field_validator("verified_on", mode="before")
+    @classmethod
+    def _v_verified_on(cls, v):
+        """只收 date 实例或 ISO 'YYYY-MM-DD' 串。lax date 会把 Unix 整数
+        （如 1784937600 → 2026-07-25）静默解析——时效检查的输入不允许
+        这种歧义（M4 三审 2026-07-26）。"""
+        if isinstance(v, datetime):
+            raise ValueError(f"verified_on 必须是日期，不是时刻: {v!r}")
+        if isinstance(v, date):
+            return v
+        if isinstance(v, str):
+            return date.fromisoformat(v)
+        raise ValueError(
+            f"verified_on 必须是 ISO 日期串或 date（拒绝 Unix 整数等）: {v!r}")
+
+    @field_validator("source_url", mode="before")
+    @classmethod
+    def _v_source_url(cls, v):
+        """只收有序列表且每项为非空 HTTP(S) URL——set 等无序容器会让
+        规范化哈希不确定，非 URL 说明字段被误用。"""
+        if not isinstance(v, (list, tuple)):
+            raise ValueError(
+                f"source_url 必须是列表（拒绝 {type(v).__name__} 等无序/标量）")
+        for u in v:
+            if not isinstance(u, str) or not re.fullmatch(r"https?://\S+", u):
+                raise ValueError(f"source_url 项必须是 http(s) URL: {u!r}")
+        return tuple(v)
 
     @field_validator("phases")
     @classmethod
@@ -125,14 +159,22 @@ class Ruleset(_StrictModel):
             raise ValueError(f"phase 名称重复: {names}")
         return v
 
-    @field_validator("restrictions")
+    @field_validator("restrictions", mode="after")
     @classmethod
-    def _v_restrictions(cls, v: dict) -> dict:
+    def _v_restrictions(cls, v: Mapping) -> Mapping:
         if v:
             raise ValueError(
                 f"restrictions 含未实现的限制 {sorted(v)}——模拟器不支持的"
                 "条款不得静默忽略（fail-closed）。funded 阶段另建实现。")
-        return v
+        # after 阶段返回 MappingProxyType：加载后注入键
+        # （rs.restrictions['news_window']=...）绕过校验的路径在容器层封死；
+        # before 阶段返回会被 Mapping 字段的类型校验又转回可变 dict
+        # （M4 三审 2026-07-26）
+        return MappingProxyType({})
+
+    @field_serializer("restrictions")
+    def _ser_restrictions(self, v: Mapping) -> dict:
+        return dict(v)
 
     def phase(self, name: str) -> PhaseRules:
         for p in self.phases:

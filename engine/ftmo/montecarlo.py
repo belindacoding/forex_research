@@ -3,34 +3,39 @@
 §8.4 与 §11 禁令 9：**禁止对单笔交易做 IID 抽样**——会丢失连败、波动
 聚集、交易日边界与跨日持仓。本实现：
 
-1. 把历史账户路径按市场时区日历日（reset 边界）切成「日剖面」：
-   每日各行相对该日 reset 瞬间的时间偏移 + 相对**前日末 balance**的
-   Δbalance / Δequity，以及 open_fill_count / open_position_count。
-   基准取前日末（最后一条 ts 严格早于 reset 的行）而非该日锚：恰在
-   午夜行计提的 swap/佣金是 Δbalance ≠ 0，重建时「前日末值 → reset
-   balance」的跳变被原样保留（M4 二审 2026-07-26：锚基准会把该跳变
-   吞成 0，污染总亏损与次日锚）。日内 equity 形状被完整保留。
-2. 对日剖面序列做 **stationary block bootstrap**（Politis & Romano 1994）：
-   块长取几何分布（均值 = block_len_mean_days，进 config），起点均匀，
-   环回衔接。日间序列相关在块内保留。
-3. 每次迭代把抽样出的日剖面逐日拼回完整账户路径（Δ 为 micro USD 加性
-   平移，balance 逐日链接；与引擎 usd_per_r 定额风险的加性 P&L 口径
-   一致），交给同一个 ChallengeSimulator 判定——判定语义只有一份实现。
+1. 把历史账户路径按市场时区日历日（reset 边界）切成「日剖面」（相对
+   该日 reset 的时间偏移 + 相对**前日末 balance** 的 Δbalance/Δequity +
+   open_fill_count/open_position_count）。基准取前日末（最后一条 ts 严格
+   早于 reset 的行）：恰在午夜行计提的 swap/佣金是 Δbalance ≠ 0，重建时
+   「前日末值 → reset balance」的跳变被原样保留（M4 二审）。
+2. 把日剖面聚合成 **flat-to-flat episode**：隔夜持仓（日末
+   open_position_count > 0）把相邻日粘成一个 episode，episode 两端
+   账户必然无持仓。**episode 是重采样的原子单位**——在任意日边界切块
+   会让合成路径从阶段外继承仓位与其后的平仓盈亏（M4 三审复现：从
+   持仓次日起抽样把前日开的仓的 +10k 平仓收益带进新账户）。
+3. 对 episode 序列做 **stationary block bootstrap**（Politis & Romano
+   1994）：块长取几何分布（均值 = block_len_mean_days，进 config）、
+   起点均匀、环回。episode 内与块内的序列相关都被保留。
+4. 每次迭代把抽样出的 episode 逐日拼回完整账户路径（Δ 为 micro USD
+   加性平移，balance 逐日链接，episode 边界处账户无持仓、balance ==
+   equity），并前置开局基准行（fills=0, pos=0），交给同一个
+   ChallengeSimulator 判定——判定语义只有一份实现。
 
-合成日历（M4 二审修订）：
+合成日历（M4 二审/三审修订）：
 
-- 日剖面只放在**工作日槽**（市场时区周一至周五），周末留空——把交易日
-  压进连续日历日会让「通过天数」偏乐观约 5/7。交易所假日仍被当作可
-  交易槽，属已知乐观偏差，记录于此（假日日历接入是 engine.clock 的
-  M5+ 事项）。horizon_days = 每阶段的工作日槽数。
-- 历史 DST 25 小时日剖面落进 23/24 小时槽时，超出槽长的尾部行**不丢
-  弃**——按原顺序打包到槽末最后若干毫秒（值不变，仅时刻贴近午夜；
-  丢弃可能恰好删掉唯一的违规行）。打包量在 report.repacking 中记录；
-  打包位置若与既有行冲突（分钟级路径实际不可能）直接报错，不静默。
-- **两阶段顺序重放**：每次迭代抽一条贯穿全部阶段的日剖面流，phase2
-  从 phase1 通过槽的下一槽接续消费（账户重置为初始资金）——
-  joint_pass_rate 是顺序完成两阶段的路径概率，不是独立边际乘积；
-  后续阶段只在前一阶段通过时模拟，其 pass_rate 是条件通过率
+- 剖面只放**可交易日槽** = 市场时区的周一至周五且非全闭市假日
+  （假日经 engine.clock.MarketHours / holidays.py 判定，构造时注入，
+  例如 2026-04-03 Good Friday 不是槽）。周末/假日留空，「通过天数」
+  按含周末假日的日历日计。
+- 历史中的**非交易日**：纯快照日（无成交、无持仓、无账户变动）直接
+  剔除并计数（对结果无影响——二审复现：一条周六 flat snapshot 曾把
+  通过率从 1.00 稀释到 0.47）；含经济内容的非交易日未实现重放语义，
+  fail-closed 拒绝。剔除后剖面全部来自 24 小时日（DST 跳变只发生在
+  周日），若仍出现剖面超出槽长即报错，不静默截断。
+- **两阶段顺序重放**：每次迭代抽一条贯穿全部阶段的 episode 流，
+  phase2 从 phase1 通过槽之后的下一个 episode 边界接续消费（账户重置
+  为初始资金）——joint_pass_rate 是顺序完成两阶段的路径概率；后续
+  阶段只在前一阶段通过时模拟，其 pass_rate 是条件通过率
   （report 中 conditional_on_previous_pass 标注）。
 
 所有账户金额在整数 micro 域；概率/分位数是输出统计量，不参与阈值比较。
@@ -47,17 +52,20 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from engine.backtest.run import canonical_json_bytes
+from engine.clock.market_hours import MarketHours
 from engine.clock.timebase import dt_to_utc_ms, parse_wall_tz, utc_ms_to_dt, wall_to_utc
 from engine.ftmo.ruleset import (FTMO_RULESET_SCHEMA_VERSION, Ruleset,
                                  ruleset_hash)
 from engine.ftmo.simulator import (COL_FILLS, COL_POSITIONS, FTMO_SIM_VERSION,
                                    Breached, ChallengeSimulator, Incomplete,
-                                   Passed, reset_grid, validate_account_path)
+                                   Passed, require_challenge_start, reset_grid,
+                                   validate_account_path)
 
-FTMO_MC_VERSION = "ftmo-mc-1.1.0"   # 1.1.0: 前日末基准（午夜跳变保真）、
-                                     # 工作日槽日历、DST 溢出打包不丢行、
-                                     # 两阶段顺序重放、日剖面携带
-                                     # fills/positions（M4 二审 2026-07-26）
+FTMO_MC_VERSION = "ftmo-mc-1.2.0"   # 1.2.0: flat-to-flat episode 原子重采样、
+                                     # 可交易日槽接入市场假日日历、非交易日
+                                     # 剖面 fail-closed、开局基准行前置
+                                     # （M4 三审 2026-07-26）
+                                     # 1.1.0: 前日末基准、工作日槽、顺序重放
 
 
 class MonteCarloConfig(BaseModel):
@@ -66,8 +74,8 @@ class MonteCarloConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     n_paths: int = Field(ge=1, le=1_000_000)
-    horizon_days: int = Field(ge=1, le=3650)      # 每阶段模拟的工作日槽数
-    block_len_mean_days: float = Field(ge=1.0)
+    horizon_days: int = Field(ge=1, le=3650)      # 每阶段模拟的可交易日槽数
+    block_len_mean_days: float = Field(ge=1.0)    # 块长均值（episode 计）
     seed: int = Field(ge=0, lt=2 ** 32)
     sim_start_date: date | None = Field(default=None, strict=False)
     initial_balance_micro_usd: int | None = Field(default=None, gt=0)
@@ -105,9 +113,12 @@ def sample_day_indices(rng: np.random.Generator, pool_size: int,
 
 class MonteCarloChallenge:
     def __init__(self, ruleset: Ruleset, account_path: pl.DataFrame,
-                 config: MonteCarloConfig):
+                 config: MonteCarloConfig, market_hours: MarketHours):
+        """market_hours：该账户所交易市场的开放/假日日历（engine.clock），
+        决定哪些日历日是可交易槽——周末与全闭市假日不是。"""
         self.ruleset = ruleset
         self.config = config
+        self._mh = market_hours
         self._sim = ChallengeSimulator(ruleset)
 
         # 全 ruleset 单一 reset 口径（当前 schema 各 phase 均为布拉格午夜；
@@ -119,23 +130,27 @@ class MonteCarloChallenge:
 
         need_fills = any(p.min_trading_days > 0 for p in ruleset.phases)
         ap = validate_account_path(account_path, require_fills=need_fills)
+        require_challenge_start(ap)   # 首行必须是开局基准行（M4 三审）
         hist_initial = int(ap.bal[0])
         self._initial = (config.initial_balance_micro_usd
                          if config.initial_balance_micro_usd is not None
                          else hist_initial)
-        self._profiles = self._decompose(ap, hist_initial)
-        if not self._profiles:
-            raise ValueError("历史路径没有任何含数据的日历日")
+        self._episodes = self._decompose(ap, hist_initial)
+        if not self._episodes:
+            raise ValueError("历史路径没有任何可交易日剖面")
+        self._max_ep_days = max(len(e) for e in self._episodes)
 
         start = (config.sim_start_date if config.sim_start_date is not None
                  else utc_ms_to_dt(int(ap.ts[0])).astimezone(self._tz).date())
         self._sim_start_date = start
-        # 工作日槽日历一次算好（贯穿全部阶段），所有迭代共用
-        n_slots = config.horizon_days * len(ruleset.phases)
+        # 可交易日槽日历一次算好（贯穿全部阶段 + episode 对齐余量），
+        # 所有迭代共用
+        n_phases = len(ruleset.phases)
+        self._n_days_needed = n_phases * (config.horizon_days + self._max_ep_days)
         slot_dates: list[date] = []
         d = start
-        while len(slot_dates) < n_slots:
-            if d.weekday() < 5:
+        while len(slot_dates) < self._n_days_needed:
+            if self._tradable(d):
                 slot_dates.append(d)
             d += timedelta(days=1)
         self._slot_dates = slot_dates
@@ -145,16 +160,24 @@ class MonteCarloChallenge:
         self._slot_len = np.array(
             [dt_to_utc_ms(wall_to_utc(x + timedelta(days=1), self._wall, self._tz)) - r
              for x, r in zip(slot_dates, self._slot_reset)], dtype=np.int64)
-        self._repacked_rows = 0
         self._report_cache: dict | None = None
 
-    def _decompose(self, ap, hist_initial: int) -> list[_DayProfile]:
+    def _tradable(self, d: date) -> bool:
+        """可交易日：市场时区周一至周五且非全闭市假日。假日日期按日历日
+        比对（假日以市场当地日期定义，与 reset 时区的日期在交易主时段
+        一致）。"""
+        return d.weekday() < 5 and not self._mh.is_full_close(d)
+
+    def _decompose(self, ap, hist_initial: int) -> list[list[_DayProfile]]:
+        """日剖面 → flat-to-flat episode 列表。"""
         ts, bal = ap.ts, ap.bal
-        _days, reset = reset_grid(int(ts[0]), int(ts[-1]), self._wall, self._tz)
+        day_dates, reset = reset_grid(int(ts[0]), int(ts[-1]), self._wall, self._tz)
         day_idx = np.searchsorted(reset, ts, side="right") - 1
         fills = (ap.fills if ap.fills is not None
                  else np.zeros(ts.size, dtype=np.int64))
-        profiles = []
+        self._dropped_null_days = 0
+        episodes: list[list[_DayProfile]] = []
+        prev_end_pos = 0
         for k in np.unique(day_idx):
             sel = np.flatnonzero(day_idx == k)
             i0 = int(sel[0])
@@ -162,42 +185,70 @@ class MonteCarloChallenge:
             # 首日之前没有行 → 初始资金。恰在 reset 的行属本日，其
             # swap/佣金跳变保留在 dbal[0] 中
             base = int(bal[i0 - 1]) if i0 > 0 else hist_initial
-            profiles.append(_DayProfile(
+            prof = _DayProfile(
                 offs_ms=(ts[sel] - reset[k]).astype(np.int64),
                 dbal=(bal[sel] - base).astype(np.int64),
                 deq=(ap.eq[sel] - base).astype(np.int64),
                 fills=fills[sel].astype(np.int64),
-                pos=ap.pos[sel].astype(np.int64)))
-        return profiles
+                pos=ap.pos[sel].astype(np.int64))
+            carry_in = prev_end_pos
+            prev_end_pos = int(prof.pos[-1])
+            d = day_dates[int(k)]
+            if not self._tradable(d):
+                is_null = (carry_in == 0 and int(prof.pos.max()) == 0
+                           and int(prof.fills.max()) == 0
+                           and not prof.dbal.any() and not prof.deq.any())
+                if is_null:
+                    # 纯快照日（周末/假日、无任何经济内容）：剔除无损——
+                    # 留着会稀释剖面池（M4 三审复现：通过率 1.00 → 0.47）
+                    self._dropped_null_days += 1
+                    continue
+                raise ValueError(
+                    f"{d}: 非交易日（周末/全闭市假日）存在经济内容"
+                    "（持仓/成交/账户变动）——其重放语义未实现，拒绝"
+                    "（fail-closed，M4 三审 2026-07-26）")
+            if carry_in > 0 and episodes:
+                episodes[-1].append(prof)   # 隔夜持仓：粘进当前 episode
+            else:
+                episodes.append([prof])     # flat 边界：新 episode
+        return episodes
 
-    def _slot_offsets(self, prof: _DayProfile, slot_len: int) -> np.ndarray:
-        """剖面偏移适配槽长：溢出行打包到槽末，保序、保值、不丢行。"""
-        n_over = prof.offs_ms.size - int(
-            np.searchsorted(prof.offs_ms, slot_len, side="left"))
-        if n_over == 0:
-            return prof.offs_ms
-        packed_start = slot_len - n_over
-        n_in = prof.offs_ms.size - n_over
-        if n_in and int(prof.offs_ms[n_in - 1]) >= packed_start:
-            raise ValueError(
-                "DST 溢出行打包与槽内既有行冲突（槽末毫秒被占用）——"
-                "分钟级路径不应发生，拒绝静默扭曲")
-        offs = prof.offs_ms.copy()
-        offs[n_in:] = packed_start + np.arange(n_over)
-        self._repacked_rows += n_over
-        return offs
+    # ---------- 重建 ----------
 
-    def _build_path(self, slot_lo: int, stream: np.ndarray) -> pl.DataFrame:
-        """slots [slot_lo, slot_lo+len(stream)) 上逐日拼接抽样剖面。"""
-        parts: dict[str, list[np.ndarray]] = {c: [] for c in (
-            "ts_utc_ms", "balance_micro_usd", "equity_micro_usd",
-            COL_FILLS, COL_POSITIONS)}
+    def _sample_day_stream(self, rng: np.random.Generator,
+                           ) -> tuple[list[_DayProfile], list[int]]:
+        """episode 级 block bootstrap → 展开为日剖面流 + episode 实例 id。"""
+        draws = sample_day_indices(rng, len(self._episodes),
+                                   self._n_days_needed,
+                                   self.config.block_len_mean_days)
+        days: list[_DayProfile] = []
+        ep_ids: list[int] = []
+        for inst, e in enumerate(draws):
+            for prof in self._episodes[int(e)]:
+                days.append(prof)
+                ep_ids.append(inst)
+            if len(days) >= self._n_days_needed:
+                break
+        return days, ep_ids
+
+    def _build_path(self, slot_lo: int, day_refs: list[_DayProfile]) -> pl.DataFrame:
+        """slots [slot_lo, slot_lo+len(day_refs)) 上逐日拼接剖面；前置
+        开局基准行（槽首 reset 前 1ms，fills=0、pos=0）。"""
+        base_ts = int(self._slot_reset[slot_lo]) - 1
+        parts: dict[str, list[np.ndarray]] = {
+            "ts_utc_ms": [np.array([base_ts], dtype=np.int64)],
+            "balance_micro_usd": [np.array([self._initial], dtype=np.int64)],
+            "equity_micro_usd": [np.array([self._initial], dtype=np.int64)],
+            COL_FILLS: [np.zeros(1, dtype=np.int64)],
+            COL_POSITIONS: [np.zeros(1, dtype=np.int64)]}
         balance = self._initial
-        for j, d in enumerate(stream):
+        for j, prof in enumerate(day_refs):
             k = slot_lo + j
-            prof = self._profiles[int(d)]
-            offs = self._slot_offsets(prof, int(self._slot_len[k]))
-            parts["ts_utc_ms"].append(self._slot_reset[k] + offs)
+            if int(prof.offs_ms[-1]) >= int(self._slot_len[k]):
+                raise ValueError(
+                    "日剖面超出槽长——可交易日剖面均来自 24h 日历日"
+                    "（DST 跳变只在周日），不应发生；拒绝静默截断")
+            parts["ts_utc_ms"].append(self._slot_reset[k] + prof.offs_ms)
             parts["balance_micro_usd"].append(balance + prof.dbal)
             parts["equity_micro_usd"].append(balance + prof.deq)
             parts[COL_FILLS].append(prof.fills)
@@ -210,30 +261,29 @@ class MonteCarloChallenge:
     def _slot_of(self, ts_utc_ms: int) -> int:
         return int(np.searchsorted(self._slot_reset, ts_utc_ms, side="right")) - 1
 
+    # ---------- 模拟与报告 ----------
+
     def report(self) -> dict:
         if self._report_cache is not None:
             return self._report_cache
         cfg = self.config
         rng = np.random.Generator(np.random.PCG64(cfg.seed))
-        pool = len(self._profiles)
         phases = self.ruleset.phases
-        n_slots_total = cfg.horizon_days * len(phases)
 
         stats = {p.name: {"n_simulated": 0, "passed": 0, "breached": {},
                           "incomplete": 0, "days_to_pass": []} for p in phases}
         joint = 0
         total_days = []
         for _ in range(cfg.n_paths):
-            stream = sample_day_indices(rng, pool, n_slots_total,
-                                        cfg.block_len_mean_days)
+            day_stream, ep_ids = self._sample_day_stream(rng)
             cursor = 0
             all_passed = True
             last_pass_slot = -1
             for ph in phases:
                 res = self._sim.run(
                     self._build_path(cursor,
-                                     stream[cursor:cursor + cfg.horizon_days]),
-                    phase=ph.name, initial_balance_micro_usd=self._initial)
+                                     day_stream[cursor:cursor + cfg.horizon_days]),
+                    phase=ph.name)
                 s = stats[ph.name]
                 s["n_simulated"] += 1
                 if isinstance(res, Passed):
@@ -242,8 +292,14 @@ class MonteCarloChallenge:
                     s["days_to_pass"].append(
                         (self._slot_dates[pass_slot]
                          - self._slot_dates[cursor]).days + 1)
-                    cursor = pass_slot + 1
                     last_pass_slot = pass_slot
+                    # 下一阶段从通过槽之后的下一个 episode 边界接续——
+                    # 从 episode 中间起步会继承阶段外的持仓（三审阻断项）
+                    nxt = pass_slot + 1
+                    while (nxt < len(ep_ids)
+                           and ep_ids[nxt] == ep_ids[pass_slot]):
+                        nxt += 1
+                    cursor = nxt
                 else:
                     if isinstance(res, Breached):
                         s["breached"][res.rule] = s["breached"].get(res.rule, 0) + 1
@@ -295,13 +351,18 @@ class MonteCarloChallenge:
             "config": {**self.config.model_dump(mode="json"),
                        "sim_start_date_resolved": self._sim_start_date.isoformat(),
                        "initial_balance_micro_usd_resolved": self._initial,
-                       "day_profile_pool": pool,
+                       "bootstrap_unit": "flat_to_flat_episode",
+                       "episode_pool": len(self._episodes),
+                       "max_episode_days": self._max_ep_days,
                        "phase_chaining": "sequential"},
+            "calendar": {
+                "slot_policy": "weekday_non_full_close",
+                "market_tz": str(self._mh.tz),
+                "dropped_null_nontradable_days": int(self._dropped_null_days)},
             "phases": {p.name: phase_block(i, p.name)
                        for i, p in enumerate(phases)},
             "joint_pass_rate": joint / cfg.n_paths,   # 顺序完成全部阶段的路径概率
             "days_to_pass_total": dist(total_days),
-            "repacking": {"rows_repacked_at_slot_end": int(self._repacked_rows)},
         }
         canonical_json_bytes(report)   # 自检：无 NaN/Inf、可规范化序列化
         self._report_cache = report

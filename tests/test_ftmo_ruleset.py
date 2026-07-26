@@ -141,6 +141,33 @@ def test_containers_are_immutable(rs):
     assert isinstance(rs.source_url, tuple)
 
 
+def test_restrictions_truly_immutable(rs):
+    """三审复现：restrictions 曾是可变 dict，加载后可注入 news_window
+    绕过校验。容器层必须封死。"""
+    with pytest.raises(TypeError):
+        rs.restrictions["news_window"] = True
+    assert dict(rs.restrictions) == {}
+    assert rs.model_dump(mode="json")["restrictions"] == {}   # 序列化不受影响
+
+
+def test_verified_on_rejects_unix_timestamp_and_datetime():
+    """三审复现：strict=False 的 date 曾把 Unix 整数 1784937600 解析成
+    2026-07-25——时效检查的输入不允许这种歧义。"""
+    _reject(lambda r: r.__setitem__("verified_on", 1784937600))
+    _reject(lambda r: r.__setitem__("verified_on", True))
+    _reject(lambda r: r.__setitem__("verified_on", 20260725.0))
+    from datetime import datetime as _dt
+    _reject(lambda r: r.__setitem__("verified_on", _dt(2026, 7, 25, 12, 0)))
+
+
+def test_source_url_rejects_sets_and_non_http():
+    _reject(lambda r: r.__setitem__("source_url", {"https://a.example/x"}))  # set
+    _reject(lambda r: r.__setitem__("source_url", "https://a.example/x"))    # 标量
+    _reject(lambda r: r.__setitem__("source_url", ["ftp://a.example/x"]))
+    _reject(lambda r: r.__setitem__("source_url", ["https://a.example/x", ""]))
+    _reject(lambda r: r.__setitem__("source_url", [42]))
+
+
 def test_load_rejects_non_mapping(tmp_path):
     p = tmp_path / "bad.yaml"
     p.write_text("- just\n- a list\n")
@@ -243,19 +270,51 @@ def test_repo_rulesets_dir_passes_check():
 
 
 def test_ci_and_governance_wiring():
-    """二审阻断项回归：freshness job 必须调用真实脚本、装依赖、不吞错；
-    rulesets/ 必须进 CODEOWNERS、pre-push 与 CI protected-paths 正则、
-    §2 角色矩阵（只改 pre-commit 不构成保护）。"""
+    """二审/三审阻断项回归：freshness 检查必须调用真实脚本、装依赖、
+    不吞错，且并入 check job（两个 job 共享 setup-uv 缓存有并发保存
+    竞态）；rulesets/ 必须进 CODEOWNERS、pre-push 与 CI protected-paths
+    正则、§2 角色矩阵（只改 pre-commit 不构成保护）。"""
     ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "check_rulesets.py rulesets/ --github" in ci
     assert "check_ruleset_freshness" not in ci
+    assert "ruleset-freshness" not in ci             # 已并入 check job
     assert "|| echo" not in ci
-    freshness = ci[ci.index("ruleset-freshness"):]
-    assert "setup-uv" in freshness and "uv sync" in freshness
+    assert ci.count("astral-sh/setup-uv") == 1       # 单 job 用 uv：无缓存竞态
     assert "|rulesets/" in ci        # protected-paths 正则
     assert "/rulesets/" in (REPO / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
-    assert "|rulesets/" in (REPO / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    prepush = (REPO / ".githooks" / "pre-push").read_text(encoding="utf-8")
+    assert "|rulesets/" in prepush
+    # 三审：新分支必须与 merge-base/空树比对，不得 diff 工作树
+    assert "merge-base" in prepush
+    assert "4b825dc642cb6eb9a060e54bf8d69288fbee4904" in prepush
     assert '"rulesets/"' in (REPO / ".githooks" / "pre-commit").read_text(encoding="utf-8")
     spec = (REPO / "PROJECT_SPEC.md").read_text(encoding="utf-8")
     assert "`rulesets/`、`mql5/include/Crucible/`" in spec   # §2 行
     assert "├── rulesets/" in spec                            # 仓库树
+
+
+def test_pre_push_new_branch_diffs_against_base(tmp_path):
+    """三审复现：remote sha 全零（新远端分支）时 RANGE 曾是单参数
+    local_sha——即『working tree vs commit』，干净树下恒空，受保护
+    路径警告从不触发。修复后经 merge-base/空树基准列出推送内容。"""
+    repo = tmp_path / "r"
+    repo.mkdir()
+
+    def g(*a):
+        return subprocess.run(["git", *a], cwd=repo, capture_output=True,
+                              text=True, check=True)
+
+    g("init", "-q")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    (repo / "engine").mkdir()
+    (repo / "engine" / "x.py").write_text("x = 1\n")
+    g("add", ".")
+    g("commit", "-qm", "c")
+    sha = g("rev-parse", "HEAD").stdout.strip()
+    r = subprocess.run(
+        ["bash", str(REPO / ".githooks" / "pre-push")], cwd=repo,
+        capture_output=True, text=True,
+        input=f"refs/heads/main {sha} refs/heads/main {'0' * 40}\n")
+    assert r.returncode == 0
+    assert "engine/x.py" in r.stderr                 # 警告列出受保护路径

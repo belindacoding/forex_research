@@ -17,9 +17,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
   PROTECTED='^(engine/|data/|symbols/|rulesets/|mql5/include/|tools/|ledger/|\.github/|\.githooks/)'
-  RANGE="$remote_sha..$local_sha"
-  [ "$remote_sha" = "0000000000000000000000000000000000000000" ] && RANGE="$local_sha"
-  HITS=$(git diff --name-only "$RANGE" 2>/dev/null | grep -E "$PROTECTED" || true)
+  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+    # 新远端分支：diff 基准取与 origin/main 的 merge-base；没有 origin/main
+    # 时回退到空树（列出全部内容，宁多勿漏）。此前误用单参数
+    # "$local_sha"——那是「working tree vs commit」，干净树下恒空，
+    # 保护形同虚设（M4 三审 2026-07-26）
+    EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+    BASE=$(git merge-base "$local_sha" origin/main 2>/dev/null || echo "$EMPTY_TREE")
+    RANGE="$BASE $local_sha"
+  else
+    RANGE="$remote_sha $local_sha"
+  fi
+  # shellcheck disable=SC2086 — RANGE 是两个 rev 参数
+  HITS=$(git diff --name-only $RANGE 2>/dev/null | grep -E "$PROTECTED" || true)
   if [ -n "$HITS" ]; then
     echo "⚠ 本次 push 包含受保护路径变更（无服务端强制，请自查是否经过审批流程）：" >&2
     echo "$HITS" | sed 's/^/    /' >&2

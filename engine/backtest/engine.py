@@ -34,7 +34,10 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.2.0"   # 1.2.0: 终态行同 ts 覆盖 bar 快照（单一状态）
+ENGINE_VERSION = "eng-1.3.0"   # 1.3.0: account_events 升五列事件路径——开局
+                                # 基准行 + 成交时刻 post-event 行 + 同 ts 确定性
+                                # 合并（M4 三审裁定 2026-07-26）。equity_rows
+                                # （bar 分钟网格）保持三列不变
 
 
 class EngineError(Exception):
@@ -80,7 +83,14 @@ class BarBuilder:
 class EngineResult:
     exec_result: ExecResult
     equity_rows: list[tuple[int, int, int]] = field(default_factory=list)
-    # (ts_utc_ms, balance_micro_usd, equity_micro_usd)
+    # (ts_utc_ms, balance_micro_usd, equity_micro_usd) —— bar 收盘分钟网格
+    account_rows: list[tuple[int, int, int, int, int]] = field(default_factory=list)
+    # account_events 口径（M4 三审裁定，FTMO 模拟器的输入）：
+    # (ts, balance, equity, open_fill_count, open_position_count)
+    # = 开局基准行(0,0) + bar 收盘行 + 成交时刻 post-event 行 + 终态行；
+    # open_fill_count 只统计该 ts 的 accepted open fill；同 ts 合并为
+    # 单行（事件后状态覆盖，fill 数累加），跨午夜成交因此落在真实
+    # 成交时刻，不会被汇总进下一条分钟行
     n_bars: int = 0
 
 
@@ -137,6 +147,20 @@ class BacktestEngine:
             free_margin_micro_usd=to_micro(equity - used_margin))
         return tuple(snaps), acct
 
+    def _account_state_at_tick(self, tick: Tick) -> tuple[int, int]:
+        """tick 报价下的 (balance, equity) micro——事件行与终态行共用。"""
+        floating = 0.0
+        accrued = 0.0
+        q, tv = self.executor.q, self.executor.spec.tick_value
+        for pos in self.executor.positions.values():
+            quote_ticks = q.price_to_ticks(
+                tick.bid if pos.direction > 0 else tick.ask)
+            floating += (pos.direction * (quote_ticks - pos.open_ticks)
+                         * tv * q.steps_to_lots(pos.steps))
+            accrued += pos.swap_accrued_usd
+        balance = self.account.balance_usd + self.executor.realized_net_usd
+        return to_micro(balance), to_micro(balance + floating + accrued)
+
     # ---------- 主循环 ----------
 
     def run(self, ticks: Iterable[Tick], strategy: Strategy) -> EngineResult:
@@ -149,12 +173,30 @@ class BacktestEngine:
         res = EngineResult(exec_result=ExecResult())
         prev_ts: int | None = None
 
+        def account_append(ts: int, bal: int, eq: int, fills: int, pos_n: int) -> None:
+            """同 ts 确定性合并：事件后状态覆盖，open fill 数累加。"""
+            rows = res.account_rows
+            if rows and rows[-1][0] == ts:
+                rows[-1] = (ts, bal, eq, rows[-1][3] + fills, pos_n)
+            else:
+                rows.append((ts, bal, eq, fills, pos_n))
+
+        # 事件检测基线（executor 已 reset）
+        prev_opens = 0
+        prev_realized = 0.0
+        prev_pos_n = 0
+
         last_tick: Tick | None = None
         for tick in ticks:
             if prev_ts is not None and tick.ts_utc_ms < prev_ts:
                 raise EngineError(
                     f"tick 时间戳倒退: {tick.ts_utc_ms} < {prev_ts}——"
                     "非单调输入会产生平仓早于开仓的交易，拒绝运行")
+            if prev_ts is None:
+                # 开局基准行：首事件前 fills=0、pos=0 的挑战开局态
+                # （FTMO 模拟器要求路径以此行开始，M4 三审）
+                init = to_micro(self.account.balance_usd)
+                account_append(tick.ts_utc_ms, init, init, 0, 0)
             prev_ts = tick.ts_utc_ms
             last_tick = tick
             closed = builder.update(tick)
@@ -179,30 +221,38 @@ class BacktestEngine:
                 res.equity_rows.append((closed.ts_close_ms,
                                         acct.balance_micro_usd,
                                         acct.equity_micro_usd))
+                account_append(closed.ts_close_ms, acct.balance_micro_usd,
+                               acct.equity_micro_usd, 0,
+                               len(self.executor.positions))
             self.executor.on_tick(tick)
+            # 成交事件行：本 tick 发生 accepted open / 平仓（含部分平仓）
+            # 时在**真实成交时刻**落 post-event 行——纯 swap 计提不落行
+            # （分钟 bar 行已覆盖，粒度收紧属 M5）
+            opens_now = self.executor.open_fills_total
+            realized_now = self.executor.realized_net_usd
+            pos_n = len(self.executor.positions)
+            if (opens_now != prev_opens or realized_now != prev_realized
+                    or pos_n != prev_pos_n):
+                bal_m, eq_m = self._account_state_at_tick(tick)
+                account_append(tick.ts_utc_ms, bal_m, eq_m,
+                               opens_now - prev_opens, pos_n)
+                prev_opens, prev_realized, prev_pos_n = (
+                    opens_now, realized_now, pos_n)
 
         # 终态行：最后一个 tick 上的成交（如恰在末 tick 的平仓）必须反映
         # 在最终账户状态里——bar 收盘快照先于 tick 执行，会漏掉它
         # （Codex 三审 2026-07-25）
         if prev_ts is not None:
-            floating = 0.0
-            accrued = 0.0
-            q, tv = self.executor.q, self.executor.spec.tick_value
-            for pos in self.executor.positions.values():
-                quote_ticks = q.price_to_ticks(
-                    last_tick.bid if pos.direction > 0 else last_tick.ask)
-                floating += (pos.direction * (quote_ticks - pos.open_ticks)
-                             * tv * q.steps_to_lots(pos.steps))
-                accrued += pos.swap_accrued_usd
-            balance = self.account.balance_usd + self.executor.realized_net_usd
-            final_row = (prev_ts, to_micro(balance),
-                         to_micro(balance + floating + accrued))
+            bal_m, eq_m = self._account_state_at_tick(last_tick)
+            final_row = (prev_ts, bal_m, eq_m)
             # 同一 timestamp 不允许两个不同状态：末 tick 与 bar 边界重合时
             # 终态（tick 执行后）覆盖 bar 收盘快照（Codex 五审 2026-07-25）
             if res.equity_rows and res.equity_rows[-1][0] == prev_ts:
                 res.equity_rows[-1] = final_row
             else:
                 res.equity_rows.append(final_row)
+            account_append(prev_ts, bal_m, eq_m, 0,
+                           len(self.executor.positions))
 
         res.exec_result = self.executor.result()
         return res

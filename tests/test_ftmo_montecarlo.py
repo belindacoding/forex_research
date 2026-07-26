@@ -1,12 +1,13 @@
 """MonteCarloChallenge 验收测试（M4，§8.4：block bootstrap + 路径级重放）。
 
-M4 二审（2026-07-26）回归：午夜跳变保真（前日末基准）、工作日槽日历
-（通过天数含周末）、DST 溢出行打包不丢弃、两阶段顺序重放。
+M4 三审（2026-07-26）回归：flat-to-flat episode 原子重采样（阶段不得
+继承池外仓位/收益）、可交易日槽接入市场假日日历、非交易日剖面
+fail-closed、午夜跳变保真（二审）、两阶段顺序重放（二审）。
 """
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,7 @@ import polars as pl
 import pytest
 from pydantic import ValidationError
 
+from engine.clock import MarketHours
 from engine.clock.timebase import dt_to_utc_ms
 from engine.ftmo import (AccountPathError, MonteCarloChallenge,
                          MonteCarloConfig, Ruleset, load_ruleset, ruleset_hash)
@@ -23,6 +25,9 @@ from engine.ftmo.montecarlo import sample_day_indices
 REPO = Path(__file__).resolve().parents[1]
 PRG = ZoneInfo("Europe/Prague")
 USD = 1_000_000
+
+# COMEX 锚定贵金属日历（symbols/XAUUSD.yaml 的 maintenance_break 口径）
+MH = MarketHours(ZoneInfo("America/New_York"), time(17, 0), time(18, 0))
 
 _COLS = {"ts_utc_ms": pl.Int64, "balance_micro_usd": pl.Int64,
          "equity_micro_usd": pl.Int64, "open_fill_count": pl.Int64,
@@ -49,15 +54,21 @@ def _df(rows) -> pl.DataFrame:
          "open_position_count": [r[4] for r in rows]}, schema=_COLS)
 
 
-def _hist_path(day_specs) -> pl.DataFrame:
-    """day_specs: 每个日历日（2026-01-05 周一起连日）一个
-    [(hh, mm, dbal, deq, fills, pos)] 列表，金额为相对当日起点 balance
-    的 USD 偏移。"""
-    rows = []
+def _hist_path(day_specs, days=None) -> pl.DataFrame:
+    """day_specs: 每个日一个 [(hh, mm, dbal, deq, fills, pos)] 列表，金额为
+    相对当日起点 balance 的 USD 偏移。days 缺省取 2026-01-05（周一）起的
+    连续**工作日**（周末快照日需显式传日期）。首日前自动加开局基准行。"""
+    if days is None:
+        days, d = [], 5
+        while len(days) < len(day_specs):
+            if datetime(2026, 1, d).weekday() < 5:
+                days.append(d)
+            d += 1
+    rows = [(prg(days[0], 8, 0), 100_000, 100_000, 0, 0)]
     bal = 100_000
     for i, spec in enumerate(day_specs):
         for hh, mm, dbal, deq, fills, pos in spec:
-            rows.append((prg(5 + i, hh, mm), bal + dbal, bal + deq, fills, pos))
+            rows.append((prg(days[i], hh, mm), bal + dbal, bal + deq, fills, pos))
         bal += spec[-1][2]   # 日末已实现盈亏链接次日
     return _df(rows)
 
@@ -74,14 +85,17 @@ def _cfg(**kw) -> MonteCarloConfig:
     return MonteCarloConfig(**base)
 
 
+def _mc(rs, hist, cfg) -> MonteCarloChallenge:
+    return MonteCarloChallenge(rs, hist, cfg, MH)
+
+
 # ---------- 核心：路径级重放保留日内 equity 形状 ----------
 
 def test_intraday_shape_survives_resampling(rs):
     """每个历史日的日级收益都是 0，但日内浮亏越过日内限制。对日收益
     标量做 bootstrap 的实现永远不会违规——路径级重放必须 100% 违规。
     这就是 §8.4 要求路径级重放的理由。"""
-    mc = MonteCarloChallenge(rs, _hist_path([TRAP_DAY] * 10), _cfg())
-    rep = mc.report()
+    rep = _mc(rs, _hist_path([TRAP_DAY] * 10), _cfg()).report()
     p1 = rep["phases"]["phase1"]
     assert p1["pass_rate"] == 0.0 and p1["breach_rate"] == 1.0
     assert p1["breach_by_rule"] == {"max_daily_loss": 1.0}
@@ -92,13 +106,11 @@ def test_intraday_shape_survives_resampling(rs):
 
 
 def test_all_win_pool_passes_deterministically(rs):
-    """全胜日池：任何重抽样都得到同一条路径。工作日槽日历下（2026-01-05
-    周一开始）：phase1 在第 4 个工作日槽（周四 1-8）通过 → 4 个日历日；
-    phase2 从周五 1-9 接续，第 4 个工作日槽是周三 1-14 → 6 个日历日
-    （跨周末，二审修正点：压进连续日历日会得到 4）；联合 = 1-5 → 1-14
-    = 10 个日历日。"""
-    mc = MonteCarloChallenge(rs, _hist_path([WIN_DAY] * 10), _cfg())
-    rep = mc.report()
+    """全胜日池：任何重抽样都得到同一条路径。可交易日槽日历下
+    （2026-01-05 周一开始）：phase1 在第 4 个槽（周四 1-8）通过 → 4 个
+    日历日；phase2 从周五 1-9 接续，第 4 个槽是周三 1-14 → 6 个日历日
+    （跨周末，二审修正点）；联合 = 1-5 → 1-14 = 10 个日历日。"""
+    rep = _mc(rs, _hist_path([WIN_DAY] * 10), _cfg()).report()
     p1, p2 = rep["phases"]["phase1"], rep["phases"]["phase2"]
     assert p1["pass_rate"] == 1.0 and p1["breach_rate"] == 0.0
     assert p1["days_to_pass"]["p50"] == 4.0 and p1["days_to_pass"]["mean"] == 4.0
@@ -107,14 +119,12 @@ def test_all_win_pool_passes_deterministically(rs):
     assert p2["days_to_pass"]["p50"] == 6.0     # 周五起步 + 周末 = 6 个日历日
     assert rep["joint_pass_rate"] == 1.0
     assert rep["days_to_pass_total"]["p50"] == 10.0
-    assert rep["repacking"]["rows_repacked_at_slot_end"] == 0
 
 
 def test_all_loss_pool_breaches_total(rs):
     """全败日池：每日 −3k 平仓、日内不越线；第 4 日累计 −12k 穿过
     static 总线（90k）→ 全部 max_total_loss。"""
-    mc = MonteCarloChallenge(rs, _hist_path([LOSS_DAY] * 10), _cfg())
-    rep = mc.report()
+    rep = _mc(rs, _hist_path([LOSS_DAY] * 10), _cfg()).report()
     p1 = rep["phases"]["phase1"]
     assert p1["pass_rate"] == 0.0
     assert p1["breach_by_rule"] == {"max_total_loss": 1.0}
@@ -123,10 +133,8 @@ def test_all_loss_pool_breaches_total(rs):
 
 
 def test_mixed_pool_sequential_rates(rs):
-    mc = MonteCarloChallenge(
-        rs, _hist_path([WIN_DAY] * 7 + [TRAP_DAY] * 3),
-        _cfg(n_paths=100, horizon_days=8))
-    rep = mc.report()
+    rep = _mc(rs, _hist_path([WIN_DAY] * 7 + [TRAP_DAY] * 3),
+              _cfg(n_paths=100, horizon_days=8)).report()
     p1, p2 = rep["phases"]["phase1"], rep["phases"]["phase2"]
     assert 0.0 < p1["pass_rate"] < 1.0
     assert p1["pass_rate"] + p1["breach_rate"] + p1["incomplete_rate"] == \
@@ -138,70 +146,106 @@ def test_mixed_pool_sequential_rates(rs):
     assert rep["joint_pass_rate"] <= p1["pass_rate"]
 
 
-# ---------- 二审回归：午夜 swap/佣金跳变必须在重建路径中保真 ----------
+# ---------- 三审回归：flat-to-flat episode，阶段不得继承池外仓位/收益 ----------
+
+def test_flat_to_flat_episode_prevents_position_inheritance(rs):
+    """三审复现：Day1 开仓、Day2 平仓 +10k。在任意日边界切块时，从
+    Day2 起步的合成路径首行是 pos=1、fills=0，并把 Day1 开的仓的 +10k
+    带进新账户（曾错误 Passed 甚至 joint=1.0）。episode 原子化后
+    Day1+Day2 永远成对：满 min_trading_days=4 需 4 个 episode = 8 槽，
+    通过恒在第 10 个日历日（Jan 5 → Jan 14，含周末）。"""
+    hist = _df([
+        (prg(5, 8, 0), 100_000, 100_000, 0, 0),     # 开局基准行
+        (prg(5, 10, 0), 99_995, 99_995, 1, 1),      # Day1 开仓，佣金 −5
+        (prg(6, 12, 0), 110_000, 110_000, 0, 0),    # Day2 平仓，净 +10k
+    ])
+    mc = _mc(rs, hist, _cfg(n_paths=10, horizon_days=8))
+    assert len(mc._episodes) == 1 and len(mc._episodes[0]) == 2   # 原子单位
+    rep = mc.report()
+    p1 = rep["phases"]["phase1"]
+    assert p1["pass_rate"] == 1.0
+    assert p1["days_to_pass"]["p10"] == 10.0 and p1["days_to_pass"]["p90"] == 10.0
+
 
 def test_rebuild_preserves_midnight_balance_jump(rs):
-    """历史：周一持仓过午夜，周二 00:00 行计提 swap −200（balance
-    100_000 → 99_800）。一审以该日锚为基准 ⇒ 午夜行 dbal=0，重建后
-    跳变消失（balance 仍 100_000），污染总亏损与次日锚。现基准为
-    前日末 balance，恒等重建：rebuild(原日序) ≡ 原路径，逐值一致。"""
+    """二审回归：午夜行 swap −200（balance 100_000 → 99_800）。基准为
+    前日末 balance ⇒ 恒等重建：rebuild(episode) ≡ 基准行 + 原路径。"""
     hist = _df([
-        (prg(5, 10, 0), 100_000, 100_000, 1, 1),   # 周一开仓
+        (prg(5, 9, 0), 100_000, 100_000, 0, 0),
+        (prg(5, 10, 0), 100_000, 100_000, 1, 1),   # 周一开仓（零佣金）
         (prg(5, 22, 0), 100_000, 96_000, 0, 1),
         (prg(6, 0, 0), 99_800, 95_800, 0, 1),      # 恰在午夜：swap −200
         (prg(6, 12, 0), 99_800, 99_800, 0, 0),     # 周二平仓
     ])
-    mc = MonteCarloChallenge(rs, hist, _cfg(horizon_days=1,
-                                            sim_start_date=date(2026, 1, 5)))
-    rebuilt = mc._build_path(0, np.array([0, 1]))
-    assert rebuilt.equals(hist)
+    mc = _mc(rs, hist, _cfg(horizon_days=2))
+    assert len(mc._episodes) == 1 and len(mc._episodes[0]) == 2
+    rebuilt = mc._build_path(0, mc._episodes[0])
+    assert rebuilt.slice(1).equals(hist)           # 逐值一致（跳变保真）
+    first = rebuilt.row(0)                         # 前置的开局基准行
+    assert first[1] == first[2] == 100_000 * USD and first[3] == first[4] == 0
 
 
-# ---------- 二审回归：DST 溢出行打包保留（丢弃可能删掉唯一违规行） ----------
+# ---------- 三审回归：可交易日槽与非交易日剖面 ----------
 
-def test_dst_overflow_rows_are_repacked_not_dropped(rs):
-    """历史剖面来自 25 小时日（2026-10-25，秋季跳变），唯一的违规行在
-    第 24.5 小时。落进 1 月 24 小时槽时该行溢出——丢弃会把 100% 违规
-    变成 100% 通过；打包到槽末保留后必须仍 100% 违规。"""
-    def utc_ms(m, d, hh, mm=0):
-        return dt_to_utc_ms(datetime(2026, m, d, hh, mm, tzinfo=UTC))
-    hist = _df([
-        (utc_ms(10, 24, 23, 0), 100_000, 100_000, 1, 1),   # 10-25 日第 1 小时
-        (utc_ms(10, 25, 22, 30), 100_000, 94_000, 0, 1),   # 第 24.5 小时：违规行
-    ])
-    mc = MonteCarloChallenge(
-        rs, hist, _cfg(n_paths=4, horizon_days=1, block_len_mean_days=1.0,
-                       sim_start_date=date(2026, 1, 5)))
-    rep = mc.report()
-    assert rep["phases"]["phase1"]["breach_rate"] == 1.0
-    assert rep["phases"]["phase1"]["breach_by_rule"] == {"max_daily_loss": 1.0}
-    assert rep["repacking"]["rows_repacked_at_slot_end"] > 0
+def test_null_weekend_snapshot_does_not_dilute_pool(rs):
+    """三审复现：一条无经济内容的周六快照曾把通过率 1.00 → 0.47。
+    纯快照非交易日剔除后，report 与不含它时逐值一致。"""
+    base = _mc(rs, _hist_path([WIN_DAY] * 5), _cfg()).report()
+    rep = _mc(rs, _hist_path([WIN_DAY] * 5 + [[(12, 0, 0, 0, 0, 0)]],
+                             days=[5, 6, 7, 8, 9, 10]),   # Sat 2026-01-10 快照
+              _cfg()).report()
+    assert rep["calendar"]["dropped_null_nontradable_days"] == 1
+    assert rep["phases"] == base["phases"]
+    assert rep["joint_pass_rate"] == base["joint_pass_rate"]
+    assert rep["days_to_pass_total"] == base["days_to_pass_total"]
+
+
+def test_nontradable_day_with_economic_content_rejected(rs):
+    """周末/假日剖面含持仓/成交/账户变动：重放语义未实现，fail-closed
+    （也覆盖 DST 25 小时日——EU 跳变只发生在周日）。"""
+    with pytest.raises(ValueError, match="非交易日"):
+        _mc(rs, _hist_path([WIN_DAY] * 5 + [[(12, 0, 0, -100, 0, 1)]],
+                           days=[5, 6, 7, 8, 9, 10]), _cfg())
+
+
+def test_holiday_slots_skipped_good_friday(rs):
+    """2026-04-03 Good Friday 全闭市：不得作为可交易槽。每日 +2k 需 5 个
+    交易日达标：3-30 起第 5 槽是 4-6（跳过 GF 与周末）→ 8 个日历日；
+    若 GF 被当作槽则是 4-3 → 5 天。"""
+    assert MH.is_full_close(date(2026, 4, 3))
+    gain_day = [(9, 0, 0, 0, 0, 0), (12, 0, 2_000, 2_000, 1, 0)]
+    rep = _mc(rs, _hist_path([gain_day] * 10),
+              _cfg(sim_start_date=date(2026, 3, 30))).report()
+    assert rep["phases"]["phase1"]["days_to_pass"]["p50"] == 8.0
+    assert rep["calendar"]["slot_policy"] == "weekday_non_full_close"
 
 
 # ---------- 确定性与 config 记录 ----------
 
 def test_same_seed_same_report(rs):
     hist = _hist_path([WIN_DAY] * 7 + [TRAP_DAY] * 3)
-    r1 = MonteCarloChallenge(rs, hist, _cfg(n_paths=40)).report()
-    r2 = MonteCarloChallenge(rs, hist, _cfg(n_paths=40)).report()
+    r1 = _mc(rs, hist, _cfg(n_paths=40)).report()
+    r2 = _mc(rs, hist, _cfg(n_paths=40)).report()
     assert r1 == r2
 
 
 def test_different_seed_different_draws(rs):
     hist = _hist_path([WIN_DAY] * 7 + [TRAP_DAY] * 3)
-    r1 = MonteCarloChallenge(rs, hist, _cfg(n_paths=40, seed=1)).report()
-    r2 = MonteCarloChallenge(rs, hist, _cfg(n_paths=40, seed=2)).report()
+    r1 = _mc(rs, hist, _cfg(n_paths=40, seed=1)).report()
+    r2 = _mc(rs, hist, _cfg(n_paths=40, seed=2)).report()
     assert r1["phases"] != r2["phases"]
 
 
 def test_report_records_config_and_versions(rs):
-    rep = MonteCarloChallenge(rs, _hist_path([WIN_DAY] * 5), _cfg()).report()
+    rep = _mc(rs, _hist_path([WIN_DAY] * 5), _cfg()).report()
     cfg = rep["config"]
     assert cfg["block_len_mean_days"] == 2.0          # §8.4：块长必须进 config
     assert cfg["seed"] == 7 and cfg["n_paths"] == 50
-    assert cfg["day_profile_pool"] == 5
+    assert cfg["bootstrap_unit"] == "flat_to_flat_episode"
+    assert cfg["episode_pool"] == 5 and cfg["max_episode_days"] == 1
     assert cfg["initial_balance_micro_usd_resolved"] == 100_000 * USD
     assert cfg["phase_chaining"] == "sequential"
+    assert rep["calendar"]["market_tz"] == "America/New_York"
     assert rep["ruleset_hash"] == ruleset_hash(rs)
     assert set(rep["versions"]) == {"ftmo_sim", "ftmo_mc", "ruleset_schema"}
 
@@ -238,18 +282,19 @@ def test_config_fail_closed(rs):
 
 
 def test_history_without_event_columns_rejected(rs):
-    """ruleset 有 min_trading_days > 0：三列历史路径 fail-closed。"""
+    """ruleset 有 min_trading_days > 0：三列历史路径 fail-closed；
+    首行非开局基准行同样拒绝（三审）。"""
     hist = _hist_path([WIN_DAY] * 5)
     with pytest.raises(AccountPathError):
-        MonteCarloChallenge(
-            rs, hist.drop("open_fill_count", "open_position_count"), _cfg())
+        _mc(rs, hist.drop("open_fill_count", "open_position_count"), _cfg())
     with pytest.raises(AccountPathError):
-        MonteCarloChallenge(rs, hist.drop("open_fill_count"), _cfg())
+        _mc(rs, hist.drop("open_fill_count"), _cfg())
+    with pytest.raises(AccountPathError, match="开局基准行"):
+        _mc(rs, hist.slice(2), _cfg())             # 从持仓/成交中截断
 
 
 def test_inconsistent_phase_resets_rejected(rs):
     raw = rs.model_dump(mode="json")
     raw["phases"][1]["max_daily_loss"]["reset"] = "00:00 Europe/London"
     with pytest.raises(ValueError, match="reset 口径不一致"):
-        MonteCarloChallenge(Ruleset.model_validate(raw),
-                            _hist_path([WIN_DAY] * 5), _cfg())
+        _mc(Ruleset.model_validate(raw), _hist_path([WIN_DAY] * 5), _cfg())

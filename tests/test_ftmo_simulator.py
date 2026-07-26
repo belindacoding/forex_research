@@ -445,18 +445,27 @@ def test_input_validation(sim):
     with pytest.raises(AccountPathError):
         sim.run(good.with_columns(
             pl.lit(None, dtype=pl.Int64).alias("equity_micro_usd")))   # null
-    with pytest.raises(AccountPathError):
-        sim.run(good, initial_balance_micro_usd=0)               # 非正初始资金
-    with pytest.raises(AccountPathError):
-        sim.run(good, initial_balance_micro_usd=1.5)             # 非 int
 
 
-def test_explicit_initial_balance_overrides_first_row(sim):
-    """路径不从开局态开始：显式 initial 决定全部限额基数。锚取
-    『最后一条 ts ≤ reset 的行』，路径起点之前没有行 → 锚回退为
-    initial 100k → 阈值 95k → 首行 equity 94.9k 即违规。"""
-    ts0 = prg(2026, 7, 13, 10, 0)
-    res = sim.run(path([(ts0, 98_000, 94_900, 0, 1)]),
-                  initial_balance_micro_usd=INITIAL)
-    assert res == Breached(phase="phase1", rule=RULE_MAX_DAILY_LOSS,
-                           ts_utc_ms=ts0)
+# ---------- M4 三审回归：路径必须从 challenge 开局基准行开始 ----------
+
+def test_truncated_path_rejected_fail_closed(sim):
+    """三审复现：同一路径完整输入判 Breached，从 Day2 截断后曾变
+    Passed——截断路径缺少真实日内锚、既往交易日与既往违规状态，
+    仅凭 initial balance 无法补全（该覆盖参数已废除）。首行非开局
+    基准行（pos>0 或 fills>0）一律拒绝，不支持续跑。"""
+    rows = [
+        (prg(2026, 7, 13, 10, 0), 100_000, 100_000),
+        (prg(2026, 7, 13, 15, 0), 101_000, 101_000, 1, 0),
+        (prg(2026, 7, 13, 23, 59), 101_000, 95_500, 1, 1),
+        (prg(2026, 7, 14, 0, 0), 101_000, 95_500, 0, 1),    # 完整路径在此违规
+        (prg(2026, 7, 14, 12, 0), 101_000, 101_000, 0, 0),
+    ]
+    assert isinstance(sim.run(path(rows)), Breached)
+    with pytest.raises(AccountPathError, match="开局基准行"):
+        sim.run(path(rows[3:]))                     # 从 Day2 截断：首行 pos=1
+    with pytest.raises(AccountPathError, match="开局基准行"):
+        sim.run(path([(prg(2026, 7, 13, 10, 0), 100_000, 100_000, 1, 0)]))
+                                                    # 首行即有 open fill
+    with pytest.raises(TypeError):
+        sim.run(path(rows), initial_balance_micro_usd=INITIAL)   # 参数已废除

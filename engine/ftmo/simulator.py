@@ -52,10 +52,14 @@ import polars as pl
 from engine.clock.timebase import dt_to_utc_ms, parse_wall_tz, utc_ms_to_dt, wall_to_utc
 from engine.ftmo.ruleset import PhaseRules, Ruleset, pct_amount_micro
 
-FTMO_SIM_VERSION = "ftmo-sim-1.1.0"   # 1.1.0: 交易日 = accepted open fill、
-                                       # 无持仓 = open_position_count == 0，
-                                       # balance/equity 代理口径被否决
-                                       # （M4 二审 2026-07-26）
+FTMO_SIM_VERSION = "ftmo-sim-1.2.0"   # 1.2.0: 路径必须以 challenge 开局基准行
+                                       # 开始，废除 initial_balance 覆盖参数——
+                                       # 截断路径缺少真实日内锚/既往交易日/
+                                       # 既往违规状态，凭 initial 无法补全，
+                                       # 续跑需完整 carry-in state（未实现，
+                                       # fail-closed；M4 三审 2026-07-26）
+                                       # 1.1.0: 交易日 = accepted open fill、
+                                       # 无持仓 = open_position_count == 0
 
 RULE_MAX_DAILY_LOSS = "max_daily_loss"
 RULE_MAX_TOTAL_LOSS = "max_total_loss"
@@ -155,6 +159,21 @@ def validate_account_path(df: pl.DataFrame, *, require_fills: bool) -> AccountPa
     return AccountPath(ts=ts, bal=bal, eq=eq, fills=fills, pos=pos)
 
 
+def require_challenge_start(p: AccountPath) -> None:
+    """路径必须以 challenge 开局基准行开始（首行 fills=0、pos=0）。
+
+    截断路径缺少真实的当日 reset 锚、既往交易日数与既往违规状态——
+    仅凭 initial balance 无法补全，会把完整路径中的 Breached 判成
+    Passed（M4 三审 2026-07-26）。续跑支持需要完整 carry-in state，
+    未实现即拒绝。
+    """
+    if int(p.pos[0]) != 0 or (p.fills is not None and int(p.fills[0]) != 0):
+        raise AccountPathError(
+            "路径必须以 challenge 开局基准行开始（首行 fills=0、pos=0）——"
+            "疑似截断路径：缺少真实日内锚/既往交易日/既往违规状态，"
+            "不支持续跑（M4 三审 2026-07-26）")
+
+
 def reset_grid(ts_first_ms: int, ts_last_ms: int, wall, tz: tzinfo,
                ) -> tuple[list[date], np.ndarray]:
     """覆盖 [ts_first, ts_last] 的市场时区日历日及各日 reset 瞬间（UTC ms）。
@@ -194,25 +213,19 @@ class ChallengeSimulator:
         return self.ruleset.phase(phase)
 
     def run(self, account_path: pl.DataFrame, *, phase: str | None = None,
-            initial_balance_micro_usd: int | None = None,
             ) -> Passed | Breached | Incomplete:
         """对单一阶段判定一条账户路径。
 
-        initial_balance_micro_usd 缺省取首行 balance（挑战开局态）；
-        路径不从开局态开始时必须显式给出。
+        路径必须从挑战开局态开始（require_challenge_start）；初始资金 =
+        首行 balance。不提供 initial 覆盖——它假装能处理截断路径，
+        实际缺少 carry-in state（M4 三审移除）。
         """
         ph = self._resolve_phase(phase)
         p = validate_account_path(account_path,
                                   require_fills=ph.min_trading_days > 0)
+        require_challenge_start(p)
         ts, bal, eq = p.ts, p.bal, p.eq
-        if initial_balance_micro_usd is None:
-            initial = int(bal[0])
-        else:
-            if (isinstance(initial_balance_micro_usd, bool)
-                    or not isinstance(initial_balance_micro_usd, int)):
-                raise AccountPathError(
-                    f"initial_balance_micro_usd 必须为 int: {initial_balance_micro_usd!r}")
-            initial = initial_balance_micro_usd
+        initial = int(bal[0])
         if initial <= 0:
             raise AccountPathError(f"初始资金必须为正: {initial}")
 

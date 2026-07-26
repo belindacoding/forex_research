@@ -102,10 +102,12 @@ def _fill_dir(d: Path) -> None:
     """写入 schema 正确且字节确定的最小产物集（列集合校验生效后，
     单列杂表也不能冒充产物）。"""
     import polars as pl
-    from engine.backtest.artifacts import _DEC_SCHEMA, _EQ_SCHEMA, _TRD_SCHEMA
+    from engine.backtest.artifacts import (_ACCT_SCHEMA, _DEC_SCHEMA,
+                                           _EQ_SCHEMA, _TRD_SCHEMA)
     from engine.data.store import write_parquet_deterministic
+    # M4 三审裁定：account_events 升五列事件路径（此行随契约同步更新）
     schemas = {"decisions.parquet": _DEC_SCHEMA, "trades.parquet": _TRD_SCHEMA,
-               "equity.parquet": _EQ_SCHEMA, "account_events.parquet": _EQ_SCHEMA}
+               "equity.parquet": _EQ_SCHEMA, "account_events.parquet": _ACCT_SCHEMA}
     for name, schema in schemas.items():
         write_parquet_deterministic(pl.DataFrame(schema=schema), d / name)
     (d / "metrics.json").write_text(

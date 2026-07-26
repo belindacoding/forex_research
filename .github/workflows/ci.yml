@@ -13,6 +13,13 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: make check
+      - name: FTMO ruleset verified_on 时效检查（>90 天 annotation 告警）
+        # schema 错误 / verified_on 在未来 → job 失败；仅超期 → ::warning
+        # annotation（不失败，与 §7.8「CI 警告」口径一致）。不加 || 兜底：
+        # 脚本缺失或崩溃必须让 job 红，不得吞成成功（M4 二审 2026-07-26）。
+        # 并入 check job 而非独立 job：两个 job 共用 setup-uv 缓存会触发
+        # 并发保存竞态（setup-uv 官方已知行为，M4 三审 2026-07-26）
+        run: uv run python tools/check_rulesets.py rulesets/ --github
 
   protected-paths:
     if: github.event_name == 'pull_request'
@@ -42,15 +49,3 @@ jobs:
             echo "本 PR 未触及受保护路径。" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  ruleset-freshness:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
-      - name: FTMO ruleset verified_on 时效检查（>90 天 annotation 告警）
-        # schema 错误 / verified_on 在未来 → job 失败；仅超期 → ::warning
-        # annotation（不失败，与 §7.8「CI 警告」口径一致）。不加 || 兜底：
-        # 脚本缺失或崩溃必须让 job 红，不得吞成成功（M4 二审 2026-07-26）
-        run: uv run python tools/check_rulesets.py rulesets/ --github

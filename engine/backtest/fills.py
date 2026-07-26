@@ -138,6 +138,8 @@ class TickExecutor:
         self._queue: list[ScheduledIntent] = []
         self._seq = 0
         self._realized_net_usd = 0.0     # 已实现净盈亏（开仓佣金即时入账）
+        self._open_fills_total = 0       # accepted open fill 累计（account_events
+                                         # 的 open_fill_count 来源；拒单不计）
         self._next_charge_ms: int | None = None
         self._last_tick_ms: int | None = None
 
@@ -201,6 +203,10 @@ class TickExecutor:
     @property
     def realized_net_usd(self) -> float:
         return self._realized_net_usd
+
+    @property
+    def open_fills_total(self) -> int:
+        return self._open_fills_total
 
     def result(self) -> ExecResult:
         self._res.open_positions = list(self._positions.values())
@@ -341,6 +347,7 @@ class TickExecutor:
             tag=it.tag, direction=it.direction, steps=steps,
             open_ts_ms=tick.ts_utc_ms, open_ticks=fill_ticks,
             sl_ticks=sl_ticks, tp_ticks=tp_ticks, margin_usd=margin_req)
+        self._open_fills_total += 1
         res.decisions.append(Decision(
             ts_utc_ms=tick.ts_utc_ms, seq=seq, action="open", tag=it.tag,
             direction=it.direction, size_r_micro=to_micro(it.size_r),

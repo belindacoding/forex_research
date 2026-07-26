@@ -28,6 +28,12 @@ _TRD_SCHEMA = {"open_ts_utc_ms": pl.Int64, "close_ts_utc_ms": pl.Int64,
 _EQ_SCHEMA = {"ts_utc_ms": pl.Int64, "balance_micro_usd": pl.Int64,
               "equity_micro_usd": pl.Int64}
 
+# account_events（M4 三审裁定）：三列账户路径 + 最小事件信息。
+# open_fill_count = 该 ts 的 accepted open fill 数；open_position_count =
+# 该事件后的持仓数。行集 = 开局基准行 + bar 收盘行 + 成交事件行 + 终态行。
+_ACCT_SCHEMA = {**_EQ_SCHEMA, "open_fill_count": pl.Int64,
+                "open_position_count": pl.Int64}
+
 
 def write_artifacts(result: EngineResult, out_dir: Path) -> list[Path]:
     """decisions/trades/equity/account_events 四件套（字节确定性写入）。"""
@@ -50,14 +56,16 @@ def write_artifacts(result: EngineResult, out_dir: Path) -> list[Path]:
     equity = pl.DataFrame(
         [{"ts_utc_ms": ts, "balance_micro_usd": b, "equity_micro_usd": e}
          for ts, b, e in result.equity_rows], schema=_EQ_SCHEMA)
+    account = pl.DataFrame(
+        [{"ts_utc_ms": ts, "balance_micro_usd": b, "equity_micro_usd": e,
+          "open_fill_count": f, "open_position_count": p}
+         for ts, b, e, f, p in result.account_rows], schema=_ACCT_SCHEMA)
 
     out = []
     for name, df in (("decisions.parquet", decisions),
                      ("trades.parquet", trades),
                      ("equity.parquet", equity),
-                     # v1：account_events = 分钟级 equity 路径（M4 输入口径），
-                     # 未平仓 swap 计提接入后两者分化
-                     ("account_events.parquet", equity)):
+                     ("account_events.parquet", account)):
         p = out_dir / name
         write_parquet_deterministic(df, p)
         out.append(p)
