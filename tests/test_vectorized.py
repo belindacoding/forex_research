@@ -69,3 +69,24 @@ def test_signal_on_last_bar_not_entered():
     bars = [_bar(0, 2000.0, 2000.5, 1999.8, 2000.2)]
     r = _run(bars, Signal(bar_idx=0, direction=1, sl_price=1999.0, tp_price=None))
     assert r.entry_price is None and r.exit_reason is None
+
+
+def test_pessimistic_costs_subtracted_and_validation():
+    import pytest
+    bars = [
+        _bar(0, 2000.0, 2000.5, 1999.8, 2000.2),
+        _bar(1, 2000.2, 2000.6, 2000.0, 2000.4),
+        _bar(2, 2000.4, 2000.8, 2000.2, 2000.6),
+    ]
+    sig = Signal(bar_idx=0, direction=1, sl_price=1999.0, tp_price=None)
+    r = simulate_signals(bars, [sig], TS, 5, 2,
+                         cost_ticks_roundturn=10,
+                         holding_cost_ticks_per_bar=1.5)[0]
+    # 毛利 35 ticks − 往返成本 10 − 持有 round(1.5×2)=3 → 22
+    assert r.pnl_ticks == 22
+    with pytest.raises(ValueError, match="不得为负"):
+        simulate_signals(bars, [sig], TS, -1, 2)
+    with pytest.raises(ValueError, match="max_hold_bars"):
+        simulate_signals(bars, [sig], TS, 5, 0)
+    with pytest.raises(ValueError, match="bar_idx"):
+        simulate_signals(bars, [Signal(-1, 1, 1999.0, None)], TS, 5, 2)

@@ -114,3 +114,20 @@ def test_full_sample_normalization_leak_caught():
     assert not report.passed
     v = report.violations[0]
     assert v.full_decision != v.truncated_decision       # 分歧证据可指认
+
+
+def test_nondeterministic_run_fn_caught():
+    """确定性预检：同输入两次运行结果不同（跨 run 状态污染/隐藏随机源）
+    必须直接判不通过。"""
+    ticks = _ticks()
+    calls = {"n": 0}
+
+    def flaky_run_fn(ts):
+        calls["n"] += 1
+        # 第二次调用凭空多出一个决策——模拟状态污染
+        strategy_cls = HonestStrategy if calls["n"] == 1 else FullSampleLeak
+        return _run_with(lambda t: strategy_cls(t))(ts)
+
+    report = paranoid_check(flaky_run_fn, ticks, default_probes(ticks, n=2))
+    assert not report.passed
+    assert not report.deterministic

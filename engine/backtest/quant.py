@@ -15,14 +15,21 @@ MICRO = 1_000_000
 _EPS = 1e-9
 
 
+def round_half_away(x: float) -> int:
+    """就近取整，.5 远离零——与 MQL5 MathRound 同口径。
+    Python 内建 round 是 banker's rounding（98.5→98），MQL5 是 98.5→99，
+    parity 整数域两侧必须同一舍入规则（Codex 审查 2026-07-25）。"""
+    return math.floor(x + 0.5) if x >= 0 else -math.floor(-x + 0.5)
+
+
 @dataclass(frozen=True)
 class Quantizer:
     tick_size: float
     lot_step: float
 
     def price_to_ticks(self, price: float) -> int:
-        """价格 → tick 数（就近取整；引擎产出的价格必须已 tick 对齐）。"""
-        return round(price / self.tick_size)
+        """价格 → tick 数（就近取整，.5 远离零；与 MQL5 MathRound 一致）。"""
+        return round_half_away(price / self.tick_size)
 
     def ticks_to_price(self, ticks: int) -> float:
         return ticks * self.tick_size
@@ -41,5 +48,5 @@ class Quantizer:
 
 
 def to_micro(x: float) -> int:
-    """USD / R 值 → micro 整数（round，非截断）。"""
-    return round(x * MICRO)
+    """USD / R 值 → micro 整数（就近取整，.5 远离零，与价格域同口径）。"""
+    return round_half_away(x * MICRO)

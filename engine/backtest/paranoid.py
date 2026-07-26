@@ -7,6 +7,16 @@
 
 用法契约：run_fn(ticks) 必须**从零重建**策略与特征（工厂内不得携带
 跨调用状态或预计算量）；决策比较在整数量化域逐字段进行。
+
+明示的能力边界（这是纵深防御的一层，不是全部）：paranoid 能捕获
+**数据依赖型**泄漏（特征/阈值随截断数据变化，如全样本标准化、全局
+分位数）；它无法捕获把未来信息预先算好、以字面常量走私进代码的策略
+（常量不随截断变化）。走私常量由其余防线负责：BarContext 物理有界
+（第 1 层）、S5 adversary 审查与代码评审（制度层）、M5 流水线 runner
+从 raw 统一重建特征（策略拿不到 raw 全量数据的入口）。
+
+本模块另做确定性预检：同一输入跑两次必须得到相同决策序列——
+跨 run 状态污染或隐藏随机源会先在这里暴露。
 """
 
 from __future__ import annotations
@@ -17,7 +27,7 @@ from typing import Callable, Sequence
 from engine.backtest.fills import Tick
 from engine.backtest.intents import Decision
 
-PARANOID_VERSION = "par-1.0.0"
+PARANOID_VERSION = "par-1.1.0"   # 1.1.0: 确定性预检 + 能力边界文档化
 
 
 @dataclass(frozen=True)
@@ -33,13 +43,18 @@ class ParanoidReport:
     passed: bool
     n_probes: int
     violations: tuple[ParanoidViolation, ...]
+    deterministic: bool = True    # False = 同输入两次运行结果不同
 
 
 def paranoid_check(run_fn: Callable[[list[Tick]], Sequence[Decision]],
                    ticks: list[Tick],
                    probe_ts_ms: Sequence[int]) -> ParanoidReport:
-    """在每个探针时点截断数据、重建重跑、比对决策前缀。"""
+    """确定性预检 + 每个探针时点截断数据、重建重跑、比对决策前缀。"""
     full = list(run_fn(list(ticks)))
+    again = list(run_fn(list(ticks)))
+    if full != again:
+        return ParanoidReport(passed=False, n_probes=0, violations=(),
+                              deterministic=False)
     violations: list[ParanoidViolation] = []
     for T in probe_ts_ms:
         truncated = [t for t in ticks if t.ts_utc_ms <= T]

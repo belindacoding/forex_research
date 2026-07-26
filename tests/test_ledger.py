@@ -97,3 +97,40 @@ def test_missing_required_field_rejected(tmp_path):
     led = TrialLedger(tmp_path / "trials.jsonl")
     with pytest.raises(LedgerError, match="缺字段"):
         led.append({"trial_id": "x", "status": "registered"})
+
+
+def test_truncate_then_append_rewash_detected(tmp_path):
+    """截断后再 append 会基于新链尾生成合法 head——append 必须先对账
+    旧 head，拒绝在被篡改的文件上继续写（Codex 二审 2026-07-25）。"""
+    path = tmp_path / "trials.jsonl"
+    led = TrialLedger(path)
+    for i in range(4):
+        led.append(_entry(i))
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines[:-1]) + "\n")     # 删掉最后一行
+    with pytest.raises(LedgerError, match="head 不一致"):
+        led.append(_entry(9))                          # 洗白尝试被拒
+    with pytest.raises(LedgerError):
+        led.verify_chain()                             # 链仍然是坏的
+
+
+def test_truncate_to_empty_detected(tmp_path):
+    path = tmp_path / "trials.jsonl"
+    led = TrialLedger(path)
+    led.append(_entry(0))
+    path.write_text("")                                # 截成空文件
+    with pytest.raises(LedgerError, match="截断"):
+        led.verify_chain()
+
+
+def test_lifecycle_latest_row_semantics(tmp_path):
+    """登记被 running/completed/failed 消耗后不得直接复用（latest-row）。"""
+    led = TrialLedger(tmp_path / "trials.jsonl")
+    led.append(_entry(1))
+    assert led.is_registered("t001", "c001", hypothesis_id="H-001", stage="S3")
+    assert not led.is_registered("t001", "c001", hypothesis_id="H-002")  # 绑定 hypothesis
+    assert not led.is_registered("t001", "c001", stage="S8")             # 绑定 stage
+    led.append({**_entry(1), "status": "running"})
+    assert not led.is_registered("t001", "c001")       # 已消耗
+    led.append(_entry(1))                              # 重新登记
+    assert led.is_registered("t001", "c001")

@@ -55,7 +55,18 @@ class TrialLedger:
         fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            entry["prev_hash"] = self._last_line_hash()
+            last = self._last_line_hash()
+            # 追加前对账 head：截断/改尾后再 append 会"洗白"新链——必须在
+            # 写入前暴露（Codex 审查 2026-07-25）
+            if self.head_path.exists():
+                head = self.head_path.read_text().strip()
+                if head != last:
+                    raise LedgerError(
+                        f"append 前 head 不一致（文件被截断或改尾）: "
+                        f"链尾 {last[:12]}… != head {head[:12]}…")
+            elif last != GENESIS:
+                raise LedgerError("ledger 非空但 head 缺失——先人工审计再恢复")
+            entry["prev_hash"] = last
             raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode()
             os.write(fd, raw + b"\n")
             os.fsync(fd)
@@ -119,16 +130,36 @@ class TrialLedger:
             if head != prev:
                 raise LedgerError(
                     f"链尾与 head 不一致（末行被改写或删除）: {prev} != {head}")
+        elif self.head_path.exists():
+            raise LedgerError("ledger 为空但 head 存在——文件被截断清空")
         return n
 
-    def is_registered(self, trial_id: str, config_hash: str) -> bool:
-        """运行入口门禁：该 trial_id 必须存在 status=registered 且
-        config_hash 匹配的登记行——failed/abandoned 等状态行不算登记，
-        换 config 重跑必须重新登记。"""
-        return any(e["trial_id"] == trial_id
-                   and e["config_hash"] == config_hash
-                   and e["status"] == "registered"
-                   for e in self.entries())
+    def latest(self, trial_id: str) -> dict | None:
+        """该 trial 的最新状态行（生命周期以最后一行为准）。"""
+        last = None
+        for e in self.entries():
+            if e["trial_id"] == trial_id:
+                last = e
+        return last
+
+    def is_registered(self, trial_id: str, config_hash: str,
+                      hypothesis_id: str | None = None,
+                      stage: str | None = None) -> bool:
+        """运行入口门禁（latest-row 语义）：该 trial 的**最新**状态行必须是
+        status=registered 且 config_hash 匹配——running/completed/failed/
+        abandoned 之后不允许直接重跑，必须重新登记（防止一条登记被复用
+        于多次运行/多份数据）。可选绑定 hypothesis_id 与 stage，防止
+        用 H-x/S3 的登记产出声称属于其他 hypothesis/阶段的 run。"""
+        e = self.latest(trial_id)
+        if e is None or e["status"] != "registered":
+            return False
+        if e["config_hash"] != config_hash:
+            return False
+        if hypothesis_id is not None and e["hypothesis_id"] != hypothesis_id:
+            return False
+        if stage is not None and e["stage"] != stage:
+            return False
+        return True
 
     def count_family(self, hypothesis_id: str) -> int:
         """DSR 试验数 N：该 hypothesis 的全部 registered 条目（含失败/放弃）。"""

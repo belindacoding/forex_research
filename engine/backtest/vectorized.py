@@ -20,7 +20,7 @@ from typing import Literal, Sequence
 
 from engine.backtest.strategy import Bar
 
-VECTORIZED_VERSION = "vec-1.0.0"
+VECTORIZED_VERSION = "vec-1.1.0"   # 1.1.0: 悲观成本上界参数 + 输入校验
 
 ExitReason = Literal["sl", "tp", "timeout", "end_of_data"]
 
@@ -45,11 +45,24 @@ class SignalOutcome:
 
 def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
                      tick_size: float, spread_ticks_pessimistic: int,
-                     max_hold_bars: int) -> list[SignalOutcome]:
+                     max_hold_bars: int,
+                     cost_ticks_roundturn: int = 0,
+                     holding_cost_ticks_per_bar: float = 0.0) -> list[SignalOutcome]:
+    """cost_ticks_roundturn：每笔往返的悲观成本上界（佣金+滑点折算成 tick，
+    调用方按 registry/CostConfig 换算）；holding_cost_ticks_per_bar：持有
+    成本线性上界（swap 折算）。两者从 pnl_ticks 中扣除——筛选层必须带
+    悲观成本，零成本筛选会放进大量假阳性（Codex 审查 2026-07-25）。"""
+    if spread_ticks_pessimistic < 0 or cost_ticks_roundturn < 0 \
+            or holding_cost_ticks_per_bar < 0:
+        raise ValueError("成本参数不得为负（负成本 = 价格改善作弊路径）")
+    if max_hold_bars < 1:
+        raise ValueError("max_hold_bars 必须 ≥ 1")
     out = []
     for sig in signals:
         if sig.direction not in (1, -1):
             raise ValueError(f"direction 必须 ±1: {sig.direction}")
+        if sig.bar_idx < 0:
+            raise ValueError(f"bar_idx 不得为负: {sig.bar_idx}")
         entry_idx = sig.bar_idx + 1
         if entry_idx >= len(bars):
             out.append(SignalOutcome(sig, None, None, None, 0, 0))
@@ -94,6 +107,8 @@ def simulate_signals(bars: Sequence[Bar], signals: Sequence[Signal],
             exit_price = bars[last].close if sig.direction > 0 else bars[last].close + spread
             reason = "timeout" if entry_idx + max_hold_bars <= len(bars) else "end_of_data"
 
-        pnl_ticks = round(sig.direction * (exit_price - entry) / tick_size)
+        gross = round(sig.direction * (exit_price - entry) / tick_size)
+        pnl_ticks = gross - cost_ticks_roundturn \
+            - round(holding_cost_ticks_per_bar * held)
         out.append(SignalOutcome(sig, entry, exit_price, reason, held, pnl_ticks))
     return out

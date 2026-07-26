@@ -39,7 +39,8 @@ from engine.backtest.quant import Quantizer, to_micro
 from engine.cost.model import CostModel
 from engine.registry import SymbolSpec
 
-FILL_MODEL_VERSION = "fm-1.1.0"   # 1.1.0: 校验改平仓侧报价 + 保证金模型 v1
+FILL_MODEL_VERSION = "fm-1.2.0"   # 1.2.0: free margin 计浮亏；整数域舍入改
+                                   # half-away（与 MQL5 MathRound 对齐）
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,16 @@ class TickExecutor:
             item = self._queue.pop(0)
             self._seq = self._apply_intent(self._res, self._positions,
                                            item.intent, tick, self._seq)
+
+    def _floating_pnl_usd(self, positions: dict[str, Position], tick: Tick) -> float:
+        """当前 tick 平仓侧报价下的浮动盈亏合计（多头 Bid / 空头 Ask）。"""
+        total = 0.0
+        for pos in positions.values():
+            quote_ticks = self.q.price_to_ticks(
+                tick.bid if pos.direction > 0 else tick.ask)
+            total += (pos.direction * (quote_ticks - pos.open_ticks)
+                      * self.spec.tick_value * self.q.steps_to_lots(pos.steps))
+        return total
 
     @property
     def positions(self) -> dict[str, Position]:
@@ -254,11 +265,15 @@ class TickExecutor:
                          it.direction, it.size_r, sl_ticks, tp_ticks)
             return
 
-        # 保证金 v1（§7.3.6 保证金不足拒单）
+        # 保证金 v1（§7.3.6 保证金不足拒单）：free margin 按 equity 口径
+        # （含已有持仓浮动盈亏，与引擎快照一致）——否则浮亏中的账户仍能
+        # 无限开仓（Codex 审查 2026-07-25）
         open_price = q.ticks_to_price(entry_quote_ticks)
         margin_req = lots * spec.contract_size * open_price / self.account.leverage
         used = sum(p.margin_usd for p in positions.values())
-        free = self.account.balance_usd + self._realized_net_usd - used
+        floating = self._floating_pnl_usd(positions, tick)
+        free = (self.account.balance_usd + self._realized_net_usd
+                + floating - used)
         if margin_req > free + 1e-9:
             self._reject(res, tick, seq, it.tag, "insufficient_margin",
                          it.direction, it.size_r, sl_ticks, tp_ticks)

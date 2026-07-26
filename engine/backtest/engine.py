@@ -18,6 +18,7 @@ FTMO 模拟器接入时收紧。
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -33,7 +34,12 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.0.0"
+ENGINE_VERSION = "eng-1.1.0"   # 1.1.0: tick 单调强制、σ 逐 bar 接入滑点、
+                                # declared_state 深拷贝
+
+
+class EngineError(Exception):
+    pass
 
 
 class BarBuilder:
@@ -82,13 +88,24 @@ class EngineResult:
 class BacktestEngine:
     def __init__(self, *, symbol: str, executor: TickExecutor,
                  account: AccountConfig, clock: SymbolClock,
-                 timeframe_ms: int = 60_000, hist_len: int = 500) -> None:
+                 timeframe_ms: int = 60_000, hist_len: int = 500,
+                 vol_window: int = 20) -> None:
         self.symbol = symbol
         self.executor = executor
         self.account = account
         self.clock = clock
         self.tf = timeframe_ms
         self.hist_len = hist_len
+        self.vol_window = vol_window   # σ 估计窗口（bar 数）；进 config hash
+
+    def _sigma_ticks(self, hist: HistoryView) -> float:
+        """滑点模型的波动率输入：最近 vol_window 根已收盘 bar 的
+        平均振幅（tick 数）。只用已收盘 bar——无前视。"""
+        n = min(len(hist), self.vol_window)
+        if n == 0:
+            return 0.0
+        ts = self.executor.spec.tick_size
+        return sum((hist[i].high - hist[i].low) / ts for i in range(n)) / n
 
     # ---------- 快照 ----------
 
@@ -124,14 +141,23 @@ class BacktestEngine:
         self.executor.reset()
         builder = BarBuilder(self.tf)
         hist = HistoryView(self.hist_len)
-        state = dict(strategy.declared_state)
+        # 深拷贝：嵌套 state 被策略原地修改后不得跨 run 泄漏
+        # （replay/paranoid 的确定性前提，Codex 审查 2026-07-25）
+        state = copy.deepcopy(dict(strategy.declared_state))
         res = EngineResult(exec_result=ExecResult())
+        prev_ts: int | None = None
 
         for tick in ticks:
+            if prev_ts is not None and tick.ts_utc_ms < prev_ts:
+                raise EngineError(
+                    f"tick 时间戳倒退: {tick.ts_utc_ms} < {prev_ts}——"
+                    "非单调输入会产生平仓早于开仓的交易，拒绝运行")
+            prev_ts = tick.ts_utc_ms
             closed = builder.update(tick)
             if closed is not None:
                 hist._append(closed)
                 res.n_bars += 1
+                self.executor.sigma_ticks = self._sigma_ticks(hist)
                 positions, acct = self._snapshots(closed)
                 ctx = BarContext(
                     symbol=self.symbol,

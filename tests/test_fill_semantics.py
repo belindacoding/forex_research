@@ -320,3 +320,46 @@ def test_freeze_level_blocks_modify():
     res = _executor(spec).run(ticks, sched)        # 新 SL 距 Bid 20 ticks < 50
     rejects = [d for d in res.decisions if d.action == "reject"]
     assert rejects and rejects[0].reject_reason == "freeze_level"
+
+
+# ---------- Codex 二审回归（2026-07-25） ----------
+
+def test_free_margin_includes_floating_loss():
+    """free margin 必须按 equity 口径计浮亏：第一仓浮亏（未触 SL）后，
+    忽略浮亏时余额足够、计入浮亏后不足的第二仓必须被拒。
+    手算：仓1 = size_r 10 / SL 距 1005 ticks → 0.99 lot，占用 $1,980.05；
+    价格跌至 1991（SL 1990 未触发）浮亏 = 905×0.99 = $895.95；
+    仓2 需求 $1,971.14。B=4000：不计浮亏 free=2019.95 够，
+    计浮亏 free=1124.00 不够。"""
+    ticks = [
+        Tick(T0,        2000.00, 2000.05),
+        Tick(T0 + 1000, 2000.00, 2000.05),      # 开仓1
+        Tick(T0 + 2000, 1991.00, 1991.05),      # 浮亏中，尝试开仓2
+    ]
+    first = Open(1, 10.0, 1990.00, None, "t1")
+    second = Open(1, 10.0, 1981.00, None, "t2")
+    res = _executor(balance=4_000.0).run(
+        ticks, [ScheduledIntent(T0, first), ScheduledIntent(T0 + 1000, second)])
+    acts = [(d.action, d.reject_reason) for d in res.decisions]
+    assert acts[0] == ("open", None)
+    assert acts[1] == ("reject", "insufficient_margin")
+
+
+def test_cost_config_rejects_negative():
+    with pytest.raises(ValueError, match="佣金"):
+        CostConfig(commission_per_side_usd_per_lot=-1.0)
+    with pytest.raises(ValueError, match="slippage_k"):
+        CostConfig(commission_per_side_usd_per_lot=0.0,
+                   slippage_k={"market": -0.5, "stop": 0.0})
+
+
+def test_rounding_half_away_matches_mql5():
+    """整数域舍入必须与 MQL5 MathRound 同口径（.5 远离零），
+    Python 内建 round 的 banker's rounding（98.5→98）会造成 parity 分歧。"""
+    from engine.backtest.quant import Quantizer, round_half_away, to_micro
+    assert round_half_away(98.5) == 99
+    assert round_half_away(-98.5) == -99
+    assert round_half_away(98.4) == 98
+    q = Quantizer(tick_size=0.01, lot_step=0.01)
+    assert q.price_to_ticks(0.985) == 99           # 98.5 ticks → 99
+    assert to_micro(0.0000005) == 1                # 0.5 micro → 1

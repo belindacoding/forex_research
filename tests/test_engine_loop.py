@@ -167,3 +167,56 @@ def test_artifacts_deterministic(tmp_path):
     assert dec["action"].to_list() == ["open"]
     eq = pl.read_parquet(d1 / "equity.parquet")
     assert eq["equity_micro_usd"].to_list() == [100_000_000_000, 100_050_000_000]
+
+
+# ---------- Codex 二审回归（2026-07-25） ----------
+
+def test_non_monotonic_ticks_rejected():
+    from engine.backtest.engine import EngineError
+    bad = [Tick(T0, 2000.0, 2000.05), Tick(T0 + 60 * S, 2000.0, 2000.05),
+           Tick(T0 + 30 * S, 2000.0, 2000.05)]
+    with pytest.raises(EngineError, match="倒退"):
+        _engine().run(bad, BuyOnce())
+
+
+def test_sigma_wired_from_bar_ranges():
+    """σ 必须逐 bar 更新进滑点模型：bar0 振幅 10 ticks → σ=10，
+    stop 滑点 k=0.5 → ceil(5)=5 ticks 不利。"""
+    from engine.backtest import AccountConfig, RiskConfig, TickExecutor
+    from engine.cost import CostConfig, CostModel
+    spec = _spec()
+    cost = CostModel(CostConfig(0.0, {"market": 0.0, "stop": 0.5}),
+                     swap=spec.swap, tick_value=1.0, tick_size=0.01)
+    account = AccountConfig(balance_usd=100_000.0, leverage=100.0)
+    ex = TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), account)
+    eng = BacktestEngine(symbol="TEST", executor=ex, account=account,
+                         clock=load_symbol_clock("XAUUSD"), vol_window=20)
+    ticks = [
+        Tick(T0,           2000.00, 2000.05),
+        Tick(T0 + 30 * S,  2000.10, 2000.15),   # bar0: high 2000.10 low 2000.00 → 10 ticks
+        Tick(T0 + 60 * S,  2000.00, 2000.05),   # bar0 收盘 → 买入成交于此 tick
+        Tick(T0 + 90 * S,  1999.05, 1999.10),   # 触 SL：bid 199905 ≤ 199905
+    ]
+    res = eng.run(ticks, BuyOnce())
+    [tr] = res.exec_result.trades
+    assert tr.close_price_ticks == 199905 - 5    # σ=10, ceil(0.5×10)=5
+
+
+def test_declared_state_not_polluted_across_runs():
+    """嵌套 state 被策略原地修改后，第二次运行必须与第一次完全一致
+    （replay/paranoid 确定性前提）。"""
+    class NestedState:
+        params: dict = {}
+        declared_state = {"seen": []}            # 嵌套可变对象
+
+        def on_bar(self, ctx, state):
+            state["seen"].append(ctx.ts_utc_ms)  # 原地修改
+            if len(state["seen"]) == 1:
+                return [Open(1, 1.0, ctx.hist[0].close - 1.0, None, "n1")], state
+            return [], state
+
+    strat = NestedState()
+    r1 = _engine().run(TICKS, strat)
+    r2 = _engine().run(TICKS, strat)             # 同一策略对象再跑一次
+    assert strat.declared_state == {"seen": []}  # 模板未被污染
+    assert r1.exec_result.decisions == r2.exec_result.decisions

@@ -36,6 +36,14 @@ class CostConfig:
     slippage_k: dict[OrderType, float] = field(
         default_factory=lambda: {"market": 0.0, "stop": 0.0})
 
+    def __post_init__(self) -> None:
+        # 负佣金/负滑点系数 = 价格改善与返佣，属于把成本模型改成收益来源
+        # 的作弊路径，构造即拒绝（Codex 审查 2026-07-25）
+        if self.commission_per_side_usd_per_lot < 0:
+            raise ValueError("佣金不得为负")
+        if any(k < 0 for k in self.slippage_k.values()):
+            raise ValueError("slippage_k 不得为负")
+
 
 class CostModel:
     def __init__(self, cfg: CostConfig, swap: Swap, tick_value: float,
