@@ -469,3 +469,57 @@ def test_git_recheck_before_commit(tmp_path):
         ctx.__exit__(None, None, None)
     assert not (runs / ctx.run_id).exists()
     assert led.latest("T-1")["status"] == "failed"
+
+
+# ---------- A′ punch list 回归（人工裁定 2026-07-25） ----------
+
+def test_cli_run_and_replay_with_in_repo_ledger(tmp_path, monkeypatch):
+    """真实生产布局端到端：ledger 在仓库内 + 官方 CLI run + replay --verify。
+    复现并封死 A′ 第 1 项：消费登记写 ledger 不得把 run 判为 dirty。"""
+    from engine import cli
+    repo, part = _make_repo_with_data(tmp_path)
+    strategy_name = _install_strategy(repo, monkeypatch)
+    cfg = _run_cfg(strategy_name)
+    monkeypatch.setenv("CRUCIBLE_REPO_ROOT", str(repo))
+
+    led = TrialLedger(repo / "ledger" / "trials.jsonl")   # 仓库内 ledger
+    led.append({"trial_id": "T-cli", "hypothesis_id": "H-001", "stage": "S3",
+                "config_hash": config_hash(cfg.canonical()),
+                "status": "registered"})
+
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps(cfg.canonical()))
+    rc = cli.main(["run", "--config", str(cfg_file), "--trial-id", "T-cli",
+                   "--hypothesis-id", "H-001", "--stage", "S3",
+                   "--partitions", part])
+    assert rc == 0
+    completed = [e for e in led.entries() if e["status"] == "completed"]
+    assert len(completed) == 1
+    run_id = completed[0]["run_id"]
+    assert (repo / "runs" / run_id / "meta.json").exists()
+    # replay --verify 全链路（含 ledger 链验证与 completed 行绑定）
+    assert cli.main(["replay", run_id, "--verify"]) == 0
+
+
+def test_invalid_seed_value_rejected_before_consumption(tmp_path):
+    """A′ 第 2 项：seed 值域非法必须在消费登记前拒绝，不留永久 running。"""
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    for bad in ({"numpy": -1}, {"python": 2 ** 32}, {"python": True},
+                {"python": "42"}):
+        with pytest.raises(RunRejected, match="uint32|整数"):
+            _start(repo, runs, led, seeds=bad)
+    assert led.latest("T-1")["status"] == "registered"     # 登记未被消耗
+
+
+def test_tick_rejects_nan_nonpositive_and_negative_spread():
+    """A′ 第 4 项：执行器 fail closed——Bid>Ask 会制造买入价格改善。"""
+    from engine.backtest import Tick
+    with pytest.raises(ValueError, match="负 spread"):
+        Tick(0, 2000.00, 1999.95)
+    with pytest.raises(ValueError, match="必须为正"):
+        Tick(0, float("nan"), 2000.0)
+    with pytest.raises(ValueError, match="必须为正"):
+        Tick(0, -1.0, 2000.0)
+    with pytest.raises(ValueError, match="inf"):
+        Tick(0, 2000.0, float("inf"))
+    Tick(0, 2000.0, 2000.0)                                # 零点差合法

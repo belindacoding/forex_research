@@ -49,6 +49,17 @@ class Tick:
     bid: float
     ask: float
 
+    def __post_init__(self) -> None:
+        # fail closed：NaN/非正价格/负 spread 会制造虚假价格改善（如
+        # Bid>Ask 时买入直接获利）。数据 QA 只报告不拦截，执行器是最后
+        # 一道闸（人工裁定 2026-07-25 A′ 第 4 项）。
+        if not (self.bid > 0.0 and self.ask > 0.0):     # NaN 比较为假 → 拦截
+            raise ValueError(f"tick 价格必须为正: bid={self.bid!r} ask={self.ask!r}")
+        if self.ask < self.bid:
+            raise ValueError(f"负 spread: bid={self.bid} > ask={self.ask}")
+        if self.bid == float("inf") or self.ask == float("inf"):
+            raise ValueError("tick 价格不得为 inf")
+
 
 @dataclass(frozen=True)
 class RiskConfig:

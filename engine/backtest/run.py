@@ -159,15 +159,27 @@ def file_blake3(path: Path) -> str:
 
 # ---------- 环境与 git ----------
 
+# runtime 独占路径（§2 角色矩阵）：引擎在运行中必然写它们（消费登记写
+# trials.jsonl/.head，产物进 runs/）——不算 dirty；HEAD 与源码改动照常拦
+_RUNTIME_OWNED_PREFIXES = ("ledger/", "runs/")
+
+
 def git_state(repo_root: Path) -> str:
-    """返回 HEAD sha；dirty working tree → RunRejected（§11 禁令 8）。"""
+    """返回 HEAD sha；dirty working tree → RunRejected（§11 禁令 8）。
+    runtime 独占路径（ledger/、runs/）的变更不计——否则官方 CLI 自己
+    写入的登记会把每次 run 判为 dirty（人工裁定 2026-07-25 A′ 第 1 项）。"""
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root,
                          capture_output=True, text=True, check=True).stdout.strip()
-    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=repo_root,
-                           capture_output=True, text=True, check=True).stdout.strip()
+    porcelain = subprocess.run(["git", "status", "--porcelain"], cwd=repo_root,
+                               capture_output=True, text=True, check=True).stdout
+    dirty = []
+    for line in porcelain.splitlines():
+        p = line[3:].split(" -> ")[-1].strip().strip('"')
+        if not p.startswith(_RUNTIME_OWNED_PREFIXES):
+            dirty.append(line)
     if dirty:
         raise RunRejected(
-            f"dirty working tree（{len(dirty.splitlines())} 个未提交变更）——"
+            f"dirty working tree（{len(dirty)} 个未提交变更）——"
             "先 commit 再运行（PROJECT_SPEC §11 禁令 8）")
     return sha
 
@@ -207,14 +219,20 @@ def make_run_id(cfg_hash: str, data_manifest_hash: str, git_sha: str,
     return blake3(payload.encode()).hexdigest()[:16]
 
 
-def validate_seed_keys(seeds: dict) -> None:
-    """seed 键校验必须发生在消费登记**之前**——非法 seed 不得留下永久
-    running（Codex 五审 2026-07-25）。"""
+def validate_seeds(seeds: dict) -> None:
+    """seed 键**与值域**校验必须发生在消费登记之前——numpy 的
+    ValueError（如 -1 越界）若发生在施种时，登记已被消费、trial 永久
+    停在 running（人工裁定 2026-07-25 A′ 第 2 项）。统一 uint32 值域。"""
     allowed = {"python", "numpy"}
     unknown = set(seeds) - allowed
     if unknown:
         raise RunRejected(f"未知随机源 {sorted(unknown)}——无法保证其确定性，"
                           f"支持: {sorted(allowed)}")
+    for k, v in seeds.items():
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise RunRejected(f"seed {k!r} 必须为整数: {v!r}")
+        if not (0 <= v < 2 ** 32):
+            raise RunRejected(f"seed {k!r} 超出 uint32 值域 [0, 2^32): {v}")
 
 
 def apply_seeds(seeds: dict, run_id: str) -> dict:
@@ -227,7 +245,7 @@ def apply_seeds(seeds: dict, run_id: str) -> dict:
     default_rng() 无参构造不受全局种子控制——策略随机性必须来自
     random 模块或 np.random.* 传统全局接口，写入策略编写规范。"""
     import random
-    validate_seed_keys(seeds)
+    validate_seeds(seeds)
     derived = int(run_id, 16)
     effective = {"python": int(seeds.get("python", derived & 0x7FFFFFFF)),
                  "numpy": int(seeds.get("numpy", (derived >> 16) & 0x7FFFFFFF))}
@@ -389,7 +407,7 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
                           "其余阶段的产物不经本入口产生")
     cfg_hash = config_hash(config)
     seeds = seeds or {}
-    validate_seed_keys(seeds)                      # 消费登记之前校验（五审）
+    validate_seeds(seeds)                          # 键+值域，消费登记之前
 
     sha = git_state(repo_root)                     # dirty → RunRejected
     env = env_manifest(repo_root)
@@ -542,17 +560,16 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
 
     if not isinstance(config, RunConfig):
         raise RunRejected("config 必须是 RunConfig（pydantic）实例")
-    factory = resolve_factory(config.strategy_name, repo_root=repo_root)
     ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
 
     with start_run(repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
                    trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
                    config=config.canonical(), data_manifest_hash=data_manifest_hash,
                    partitions_read=partitions, seeds=seeds) as ctx:
-        # 策略构造与引擎构建必须发生在 start_run **之后**——apply_seeds
-        # 在 start_run 内施加，构造期消耗随机数的策略才可复现
-        # （Codex 五审 2026-07-25）。params 深拷贝：工厂改自己的副本，
-        # 不影响 config 快照。
+        # 模块 import、策略构造与引擎构建全部发生在 start_run **之后**
+        # ——apply_seeds 已施加，模块顶层/构造期消耗随机数也可复现
+        # （A′ 第 3 项）。params 深拷贝：工厂改自己的副本，不影响快照。
+        factory = resolve_factory(config.strategy_name, repo_root=repo_root)
         engine = _build_engine(repo_root, config)
         strategy = factory(copy.deepcopy(config.strategy_params))
         result = engine.run(ticks, strategy)

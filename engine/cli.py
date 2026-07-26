@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -30,14 +31,17 @@ from engine.backtest.run import (
 )
 from engine.ledger import TrialLedger
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+def _repo_root() -> Path:
+    """CRUCIBLE_REPO_ROOT 仅供测试注入 tmp 仓库布局；生产不设置。"""
+    return Path(os.environ.get("CRUCIBLE_REPO_ROOT",
+                               Path(__file__).resolve().parents[1]))
 
 
 def _cmd_run(args) -> int:
     cfg = RunConfig(**json.loads(Path(args.config).read_text()))
-    ledger = TrialLedger(REPO_ROOT / "ledger" / "trials.jsonl")
+    ledger = TrialLedger(_repo_root() / "ledger" / "trials.jsonl")
     run_id = run_backtest(
-        repo_root=REPO_ROOT, runs_dir=REPO_ROOT / "runs", ledger=ledger,
+        repo_root=_repo_root(), runs_dir=_repo_root() / "runs", ledger=ledger,
         trial_id=args.trial_id, hypothesis_id=args.hypothesis_id,
         stage=args.stage, config=cfg, partitions=args.partitions,
         seeds=json.loads(args.seeds))
@@ -49,7 +53,7 @@ def _cmd_replay(args) -> int:
     if not args.verify:
         print("目前只支持 --verify（§7.5 复现验证）", file=sys.stderr)
         return 2
-    runs_dir = REPO_ROOT / "runs"
+    runs_dir = _repo_root() / "runs"
     run_dir = runs_dir / args.run_id
     meta = json.loads((run_dir / "meta.json").read_text())
     cfg = RunConfig(**json.loads((run_dir / "config.yaml").read_text()))
@@ -61,9 +65,9 @@ def _cmd_replay(args) -> int:
         # 重跑前按原 seeds 重新施种（施加时点早于策略构造）——否则
         # 构造期消耗随机数的策略必然 replay 失败（Codex 五审 2026-07-25）
         apply_seeds(meta["seeds"], meta["run_id"])
-        engine = _build_engine(REPO_ROOT, cfg)
-        ticks, _ = _load_ticks_bound(REPO_ROOT, meta["partitions_read"])
-        strategy = resolve_factory(cfg.strategy_name, repo_root=REPO_ROOT)(
+        engine = _build_engine(_repo_root(), cfg)
+        ticks, _ = _load_ticks_bound(_repo_root(), meta["partitions_read"])
+        strategy = resolve_factory(cfg.strategy_name, repo_root=_repo_root())(
             copy.deepcopy(cfg.strategy_params))
         result = engine.run(ticks, strategy)
         write_artifacts(result, tmp)
@@ -72,7 +76,7 @@ def _cmd_replay(args) -> int:
         (tmp / "metrics.json").write_bytes(
             canonical_json_bytes(_metrics_dict(result)) + b"\n")
 
-    ledger = TrialLedger(REPO_ROOT / "ledger" / "trials.jsonl")
+    ledger = TrialLedger(_repo_root() / "ledger" / "trials.jsonl")
     report = replay_verify(runs_dir, args.run_id, rerun, ledger=ledger)
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if report["identical"] else 1
