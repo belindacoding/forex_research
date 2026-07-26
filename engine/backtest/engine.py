@@ -115,6 +115,7 @@ class BacktestEngine:
         snaps = []
         floating = 0.0
         used_margin = 0.0
+        accrued = 0.0
         for pos in self.executor.positions.values():
             quote = bar.close if pos.direction > 0 else bar.ask_close
             quote_ticks = q.price_to_ticks(quote)
@@ -122,13 +123,15 @@ class BacktestEngine:
             unreal = pos.direction * (quote_ticks - pos.open_ticks) * tv * lots
             floating += unreal
             used_margin += pos.margin_usd
+            accrued += pos.swap_accrued_usd
             snaps.append(PositionSnapshot(
                 tag=pos.tag, direction=pos.direction, volume_steps=pos.steps,
                 open_price_ticks=pos.open_ticks, sl_price_ticks=pos.sl_ticks,
                 tp_price_ticks=pos.tp_ticks,
-                unrealized_micro_usd=to_micro(unreal)))
+                unrealized_micro_usd=to_micro(unreal),
+                swap_accrued_micro_usd=to_micro(pos.swap_accrued_usd)))
         balance = self.account.balance_usd + self.executor.realized_net_usd
-        equity = balance + floating
+        equity = balance + floating + accrued
         acct = AccountSnapshot(
             balance_micro_usd=to_micro(balance),
             equity_micro_usd=to_micro(equity),
@@ -147,12 +150,14 @@ class BacktestEngine:
         res = EngineResult(exec_result=ExecResult())
         prev_ts: int | None = None
 
+        last_tick: Tick | None = None
         for tick in ticks:
             if prev_ts is not None and tick.ts_utc_ms < prev_ts:
                 raise EngineError(
                     f"tick 时间戳倒退: {tick.ts_utc_ms} < {prev_ts}——"
                     "非单调输入会产生平仓早于开仓的交易，拒绝运行")
             prev_ts = tick.ts_utc_ms
+            last_tick = tick
             closed = builder.update(tick)
             if closed is not None:
                 hist._append(closed)
@@ -176,6 +181,23 @@ class BacktestEngine:
                                         acct.balance_micro_usd,
                                         acct.equity_micro_usd))
             self.executor.on_tick(tick)
+
+        # 终态行：最后一个 tick 上的成交（如恰在末 tick 的平仓）必须反映
+        # 在最终账户状态里——bar 收盘快照先于 tick 执行，会漏掉它
+        # （Codex 三审 2026-07-25）
+        if prev_ts is not None:
+            floating = 0.0
+            accrued = 0.0
+            q, tv = self.executor.q, self.executor.spec.tick_value
+            for pos in self.executor.positions.values():
+                quote_ticks = q.price_to_ticks(
+                    last_tick.bid if pos.direction > 0 else last_tick.ask)
+                floating += (pos.direction * (quote_ticks - pos.open_ticks)
+                             * tv * q.steps_to_lots(pos.steps))
+                accrued += pos.swap_accrued_usd
+            balance = self.account.balance_usd + self.executor.realized_net_usd
+            res.equity_rows.append((prev_ts, to_micro(balance),
+                                    to_micro(balance + floating + accrued)))
 
         res.exec_result = self.executor.result()
         return res

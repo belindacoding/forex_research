@@ -62,6 +62,7 @@ class PositionSnapshot:
     sl_price_ticks: int | None
     tp_price_ticks: int | None
     unrealized_micro_usd: int
+    swap_accrued_micro_usd: int
 
 
 @dataclass(frozen=True)

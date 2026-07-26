@@ -73,6 +73,20 @@ def paranoid_check(run_fn: Callable[[list[Tick]], Sequence[Decision]],
                           violations=tuple(violations))
 
 
+def paranoid_check_strategy(build_engine: Callable[[], object],
+                            strategy_factory: Callable[[], object],
+                            ticks: list[Tick],
+                            probe_ts_ms: Sequence[int]) -> ParanoidReport:
+    """结构性约束版（M5 流水线 runner 的口径）：strategy_factory **零参数**
+    ——被检策略在构造时没有任何数据通道，全样本统计只能来自 ctx.hist
+    （物理有界、只含已收盘 bar），"构造时捕获全样本预计算值"在此接口下
+    无法通过合规代码表达。engine 亦每次重建。"""
+    def run_fn(ts: list[Tick]):
+        eng = build_engine()
+        return eng.run(ts, strategy_factory()).exec_result.decisions
+    return paranoid_check(run_fn, ticks, probe_ts_ms)
+
+
 def default_probes(ticks: Sequence[Tick], n: int = 4,
                    timeframe_ms: int = 60_000) -> list[int]:
     """等分样本区间取 n 个探针，对齐到 bar 边界（探针落在 bar 内部会把

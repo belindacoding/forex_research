@@ -11,8 +11,11 @@ def _bar(i: int, o: float, h: float, l: float, c: float) -> Bar:
                open=o, high=h, low=l, close=c, ask_close=c + 0.05, n_ticks=10)
 
 
-def _run(bars, sig, spread=5, max_hold=100):
-    return simulate_signals(bars, [sig], TS, spread, max_hold)[0]
+def _run(bars, sig, spread=5, max_hold=100, cost=0, hold_cost=0.0):
+    # 成本参数必填：单测显式给 0（生产侧用 roundturn_cost_ticks 换算上界）
+    return simulate_signals(bars, [sig], TS, spread, max_hold,
+                            cost_ticks_roundturn=cost,
+                            holding_cost_ticks_per_bar=hold_cost)[0]
 
 
 def test_same_bar_sl_and_tp_pessimistic_sl():
@@ -73,20 +76,33 @@ def test_signal_on_last_bar_not_entered():
 
 def test_pessimistic_costs_subtracted_and_validation():
     import pytest
+    from engine.backtest.vectorized import roundturn_cost_ticks
+    from engine.cost import CostConfig
     bars = [
         _bar(0, 2000.0, 2000.5, 1999.8, 2000.2),
         _bar(1, 2000.2, 2000.6, 2000.0, 2000.4),
         _bar(2, 2000.4, 2000.8, 2000.2, 2000.6),
     ]
     sig = Signal(bar_idx=0, direction=1, sl_price=1999.0, tp_price=None)
-    r = simulate_signals(bars, [sig], TS, 5, 2,
-                         cost_ticks_roundturn=10,
-                         holding_cost_ticks_per_bar=1.5)[0]
-    # 毛利 35 ticks − 往返成本 10 − 持有 round(1.5×2)=3 → 22
+    r = _run(bars, sig, max_hold=2, cost=10, hold_cost=1.5)
+    # 毛利 35 ticks − 往返 10 − 持有 ceil(1.5×2)=3 → 22
     assert r.pnl_ticks == 22
+    # 持有成本悲观向上取整：0.5×1 bar 扣 1 tick，不是 0
+    r2 = _run(bars, Signal(0, 1, 1999.0, 2000.5), max_hold=2,
+              cost=0, hold_cost=0.5)
+    assert r2.exit_reason == "tp" and r2.holding_bars == 1
+    gross = round((2000.5 - (2000.2 + 5 * TS)) / TS)
+    assert r2.pnl_ticks == gross - 1
+    # CostConfig → 悲观往返上界换算（向上取整）
+    cc = CostConfig(commission_per_side_usd_per_lot=3.5,
+                    slippage_k={"market": 0.5, "stop": 1.0})
+    assert roundturn_cost_ticks(cc, tick_value=1.0, sigma_ticks_upper=10.0) == 22
     with pytest.raises(ValueError, match="不得为负"):
-        simulate_signals(bars, [sig], TS, -1, 2)
+        _run(bars, sig, spread=-1)
     with pytest.raises(ValueError, match="max_hold_bars"):
-        simulate_signals(bars, [sig], TS, 5, 0)
+        _run(bars, sig, max_hold=0)
+    with pytest.raises(ValueError, match="tick_size"):
+        simulate_signals(bars, [sig], -0.01, 5, 2,
+                         cost_ticks_roundturn=0, holding_cost_ticks_per_bar=0.0)
     with pytest.raises(ValueError, match="bar_idx"):
-        simulate_signals(bars, [Signal(-1, 1, 1999.0, None)], TS, 5, 2)
+        _run(bars, Signal(-1, 1, 1999.0, None))

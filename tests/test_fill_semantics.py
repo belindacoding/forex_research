@@ -363,3 +363,29 @@ def test_rounding_half_away_matches_mql5():
     q = Quantizer(tick_size=0.01, lot_step=0.01)
     assert q.price_to_ticks(0.985) == 99           # 98.5 ticks → 99
     assert to_micro(0.0000005) == 1                # 0.5 micro → 1
+
+
+def test_commission_charged_at_open_not_close():
+    """开仓侧佣金必须在开仓时刻进入账户路径（Codex 三审：忽略 $3.325
+    开仓佣金曾让第二仓被错误接受）。"""
+    ex = _executor(commission=3.5)
+    ex.run([Tick(T0, 2000.00, 2000.05), Tick(T0 + 1000, 2000.00, 2000.05)],
+           [ScheduledIntent(T0, LONG)])
+    # 0.95 lot × $3.5/side = $3.325，开仓后立即体现，仓位尚未平
+    assert ex.realized_net_usd == pytest.approx(-3.325)
+    assert len(ex.positions) == 1
+
+
+def test_swap_accrues_during_holding_not_at_close():
+    """持仓跨计提时点后，swap 立即计入持仓（账户路径实时口径），
+    而非等到平仓。周二 12:00 ET 开，跨周二 17:00 ET 计提。"""
+    open_ts = _ms(2026, 7, 21, 16)              # 周二 12:00 EDT
+    after_charge = _ms(2026, 7, 21, 21, 30)     # 周二 17:30 EDT（已跨 21:00 UTC）
+    ex = _executor()
+    ex.run([Tick(open_ts - 1000, 2000.00, 2000.05),
+            Tick(open_ts, 2000.00, 2000.05),
+            Tick(after_charge, 2000.00, 2000.05)],
+           [ScheduledIntent(open_ts - 1000, LONG)])
+    [pos] = ex.positions.values()
+    # 周二单倍：-10 points × $1 × 0.95 lot = -$9.50，未平仓即已计提
+    assert pos.swap_accrued_usd == pytest.approx(-9.50)

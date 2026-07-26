@@ -131,3 +131,29 @@ def test_nondeterministic_run_fn_caught():
     report = paranoid_check(flaky_run_fn, ticks, default_probes(ticks, n=2))
     assert not report.passed
     assert not report.deterministic
+
+
+def test_strategy_level_interface_denies_data_channel():
+    """paranoid_check_strategy：工厂零参数——被检策略在构造时没有数据
+    通道，"构造时捕获全样本预计算值"无法经合规接口表达（Codex 三审：
+    闭包走私由接口收缩 + S5 adversary 负责，而非假装进程内可全防）。"""
+    from engine.backtest.paranoid import paranoid_check_strategy
+    from engine.backtest import AccountConfig, RiskConfig, TickExecutor
+    from engine.backtest.engine import BacktestEngine
+    from engine.cost import CostConfig, CostModel
+    from engine.clock import load_symbol_clock
+
+    def build_engine():
+        spec = _spec()
+        cost = CostModel(CostConfig(commission_per_side_usd_per_lot=0.0),
+                         swap=spec.swap, tick_value=spec.tick_value,
+                         tick_size=spec.tick_size)
+        account = AccountConfig(balance_usd=1_000_000.0, leverage=100.0)
+        return BacktestEngine(
+            symbol="TEST", account=account, clock=load_symbol_clock("XAUUSD"),
+            executor=TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), account))
+
+    ticks = _ticks()
+    report = paranoid_check_strategy(build_engine, lambda: HonestStrategy(None),
+                                     ticks, default_probes(ticks, n=2))
+    assert report.passed and report.deterministic

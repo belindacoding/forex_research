@@ -44,7 +44,10 @@ class TrialLedger:
     # ---------- 写 ----------
 
     def append(self, entry: dict) -> dict:
-        """补全 ts 与 prev_hash 后追加一行并原子更新 head，返回落盘条目。"""
+        """补全 ts 与 prev_hash 后追加一行并原子更新 head，返回落盘条目。
+        追加前在锁内做**全链验证**——内部断链的账本不得继续记账
+        （Codex 三审 2026-07-25：只验尾行时，内部被篡改的 ledger 仍可
+        授权新运行）。"""
         missing = [k for k in _REQUIRED if k not in entry]
         if missing:
             raise LedgerError(f"ledger 条目缺字段: {missing}")
@@ -55,22 +58,41 @@ class TrialLedger:
         fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            last = self._last_line_hash()
-            # 追加前对账 head：截断/改尾后再 append 会"洗白"新链——必须在
-            # 写入前暴露（Codex 审查 2026-07-25）
-            if self.head_path.exists():
-                head = self.head_path.read_text().strip()
-                if head != last:
-                    raise LedgerError(
-                        f"append 前 head 不一致（文件被截断或改尾）: "
-                        f"链尾 {last[:12]}… != head {head[:12]}…")
-            elif last != GENESIS:
-                raise LedgerError("ledger 非空但 head 缺失——先人工审计再恢复")
-            entry["prev_hash"] = last
-            raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode()
-            os.write(fd, raw + b"\n")
-            os.fsync(fd)
-            self._write_head(blake3(raw).hexdigest())
+            self._append_locked(fd, entry)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        return entry
+
+    def _append_locked(self, fd: int, entry: dict) -> None:
+        """锁内：全链验证 → 写入 → 更新 head。调用方必须已持有排他锁。"""
+        self.verify_chain()                      # 断链/截断/洗白全在此暴露
+        entry["prev_hash"] = self._last_line_hash()
+        raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode()
+        os.write(fd, raw + b"\n")
+        os.fsync(fd)
+        self._write_head(blake3(raw).hexdigest())
+
+    def consume_registration(self, *, trial_id: str, config_hash: str,
+                             hypothesis_id: str, stage: str,
+                             run_id: str) -> dict:
+        """原子的"检查登记并消费"：在同一把排他锁内完成 全链验证 →
+        latest-row 门禁检查 → 写入 running 行。消除 check→consume 竞态
+        （并发时一条登记只能启动一个 run，Codex 三审 2026-07-25）。"""
+        entry = {"trial_id": trial_id, "hypothesis_id": hypothesis_id,
+                 "stage": stage, "config_hash": config_hash,
+                 "status": "running", "run_id": run_id,
+                 "ts": datetime.now(UTC).isoformat(timespec="seconds")}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            if not self.is_registered(trial_id, config_hash,
+                                      hypothesis_id=hypothesis_id, stage=stage):
+                raise LedgerError(
+                    f"trial {trial_id!r}（config_hash={config_hash[:12]}…，"
+                    f"{hypothesis_id}/{stage}）未登记或登记已被消耗")
+            self._append_locked(fd, entry)
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)

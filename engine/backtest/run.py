@@ -27,16 +27,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable
 
 from blake3 import blake3
+from pydantic import BaseModel, ConfigDict, Field
 
-from engine.backtest.fills import FILL_MODEL_VERSION, Tick
-from engine.ledger import TrialLedger
+from engine.backtest.fills import FILL_MODEL_VERSION
+from engine.ledger import LedgerError, TrialLedger
 
-RUN_PROTOCOL_VERSION = "run-1.1.0"
+RUN_PROTOCOL_VERSION = "run-1.2.0"
 
 REQUIRED_ARTIFACTS = ("config.yaml", "metrics.json", "decisions.parquet",
                       "trades.parquet", "equity.parquet",
@@ -47,6 +49,34 @@ _GATE = object()   # RunContext 的私有构造令牌：只有 start_run 持有
 
 class RunRejected(Exception):
     pass
+
+
+class RunConfig(BaseModel):
+    """回测配置——规范要求的 pydantic 模型（§7.5 canonical_config 的来源）。
+
+    run_backtest 只认这份配置：engine/executor/cost 全部由它构造，
+    不接受预构造对象——config.yaml 声称的就是实际执行的。策略代码
+    由 git_sha 绑定，策略参数在 strategy_params；引擎/成交/成本语义
+    版本自动写入并进 config hash。
+    """
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    symbol: str
+    timeframe_ms: int = 60_000
+    hist_len: int = 500
+    vol_window: int = 20
+    usd_per_r: float
+    balance_usd: float
+    leverage: float
+    commission_per_side_usd_per_lot: float
+    slippage_k: dict[str, float] = Field(
+        default_factory=lambda: {"market": 0.0, "stop": 0.0})
+    strategy_name: str            # "package.module:factory" 可导入路径
+    strategy_params: dict = Field(default_factory=dict)
+    fill_model_version: str = FILL_MODEL_VERSION
+
+    def canonical(self) -> dict:
+        return json.loads(self.model_dump_json())
 
 
 # ---------- 规范化与哈希 ----------
@@ -128,7 +158,9 @@ class RunContext:
         self.runs_dir = Path(runs_dir)
         self.meta = meta
         self.ledger = ledger
-        self.tmp_dir = self.runs_dir / ".tmp" / self.run_id
+        # tmp 目录带唯一后缀：并发竞争同一 run_id 时互不覆盖，
+        # 不会产生"A 的 meta + B 的业务文件"（Codex 三审 2026-07-25）
+        self.tmp_dir = self.runs_dir / ".tmp" / f"{self.run_id}-{uuid.uuid4().hex[:8]}"
         self._entered = False
         self._finished = False
 
@@ -159,26 +191,47 @@ class RunContext:
             "config_hash": self.meta["config_hash"],
             "status": status, "run_id": self.run_id})
 
+    def _fail_cleanup(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+        try:
+            self._ledger_status("failed")
+        except LedgerError:
+            pass          # ledger 本身出问题时不再叠加异常，tmp 已清理
+
     def __exit__(self, exc_type, exc, tb) -> None:
         if self._finished:
             return
-        self._finished = True
         if exc_type is not None:
-            shutil.rmtree(self.tmp_dir, ignore_errors=True)   # 失败不留产物
-            self._ledger_status("failed")
+            self._finished = True
+            self._fail_cleanup()                              # 失败不留产物
             return
-        missing = [n for n in REQUIRED_ARTIFACTS
-                   if not (self.tmp_dir / n).exists()]
-        if missing:
-            shutil.rmtree(self.tmp_dir, ignore_errors=True)
-            self._ledger_status("failed")
-            raise RunRejected(
-                f"产物不完整，拒绝封存: 缺 {missing}（§7.5 七件套缺一不可）")
-        (self.tmp_dir / "meta.json").write_bytes(
-            canonical_json_bytes(self.meta) + b"\n")
-        self.final_dir.parent.mkdir(parents=True, exist_ok=True)
-        self.tmp_dir.replace(self.final_dir)                  # 原子 rename
-        self._ledger_status("completed")
+        try:
+            # 完备性：必须是非空常规文件（目录/空文件不能冒充产物）
+            missing = [n for n in REQUIRED_ARTIFACTS
+                       if not (self.tmp_dir / n).is_file()
+                       or (self.tmp_dir / n).stat().st_size == 0]
+            if missing:
+                raise RunRejected(
+                    f"产物不完整，拒绝封存: 缺/空 {missing}（§7.5 缺一不可）")
+            (self.tmp_dir / "meta.json").write_bytes(
+                canonical_json_bytes(self.meta) + b"\n")
+            self.final_dir.parent.mkdir(parents=True, exist_ok=True)
+            if self.final_dir.exists():                       # 并发竞争败者
+                raise RunRejected(f"run_id {self.run_id} 已存在（并发竞争）")
+            self.tmp_dir.replace(self.final_dir)              # 原子 rename
+        except BaseException:
+            self._finished = True
+            self._fail_cleanup()                              # meta/rename 失败同样原子
+            raise
+        try:
+            self._ledger_status("completed")
+        except BaseException:
+            # 产物已落盘但 ledger 写不进 completed——回滚产物，保持
+            # "completed 行 ↔ 产物存在" 的不变式
+            shutil.rmtree(self.final_dir, ignore_errors=True)
+            self._finished = True
+            raise
+        self._finished = True
 
 
 def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
@@ -186,21 +239,23 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
               config: dict, data_manifest_hash: str,
               partitions_read: list[str], seeds: dict | None = None) -> RunContext:
     """闸门 + run_id 派生 + 生命周期。调用方在 with 块内写产物，
-    正常退出即完备性检查 + 原子落盘 + ledger completed。"""
+    正常退出即完备性检查 + 原子落盘 + ledger completed。
+    登记的检查与消费（写 running 行）在 ledger 的同一把排他锁内原子完成
+    ——并发时一条登记只能启动一个 run（Codex 三审 2026-07-25）。"""
     cfg_hash = config_hash(config)
     seeds = seeds or {}
-
-    if not ledger.is_registered(trial_id, cfg_hash,
-                                hypothesis_id=hypothesis_id, stage=stage):
-        raise RunRejected(
-            f"trial {trial_id!r}（config_hash={cfg_hash[:12]}…，"
-            f"{hypothesis_id}/{stage}）未在 ledger 登记或登记已被消耗——"
-            "每一次运行都必须有自己的登记（铁律 4）")
 
     sha = git_state(repo_root)                     # dirty → RunRejected
     env = env_manifest(repo_root)
     env_hash = blake3(canonical_json_bytes(env)).hexdigest()
     run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds)
+
+    try:
+        ledger.consume_registration(
+            trial_id=trial_id, config_hash=cfg_hash,
+            hypothesis_id=hypothesis_id, stage=stage, run_id=run_id)
+    except LedgerError as e:
+        raise RunRejected(f"{e}（铁律 4：每一次运行都必须有自己的登记）") from e
 
     meta = {
         "run_id": run_id,
@@ -220,42 +275,113 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     ctx = RunContext(run_id=run_id, runs_dir=Path(runs_dir), meta=meta,
                      ledger=ledger, _gate=_GATE)
     ctx.__enter__()
-    ctx._ledger_status("running")
+    # running 行已由 consume_registration 在锁内写入
     (ctx.tmp_dir / "config.yaml").write_bytes(canonical_json_bytes(config) + b"\n")
     return ctx
 
 
 # ---------- 标准回测入口 ----------
 
+def resolve_factory(path: str) -> Callable:
+    """'package.module:attr' → 可调用工厂。策略代码本身由 git_sha 绑定。"""
+    import importlib
+    mod_name, _, attr = path.partition(":")
+    if not attr:
+        raise RunRejected(f"strategy_name 须为 'module:factory' 形式: {path!r}")
+    return getattr(importlib.import_module(mod_name), attr)
+
+
+def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str]:
+    """从 manifest 绑定的数据分区加载 tick：
+    - data_manifest_hash 取自 data/manifest.json 本体（不接受调用方口头声明）
+    - 每个分区必须在 manifest 中登记，且当前文件 blake3 与 manifest 一致
+      ——partitions_read 因此就是 ticks 的真实来源（Codex 三审 2026-07-25）。"""
+    import polars as pl
+    from engine.backtest.fills import Tick
+
+    manifest_path = repo_root / "data" / "manifest.json"
+    if not manifest_path.exists():
+        raise RunRejected("data/manifest.json 不存在——数据未登记不得回测")
+    manifest = json.loads(manifest_path.read_text())
+    ticks: list[Tick] = []
+    for part in sorted(partitions):
+        entry = manifest["files"].get(part)
+        if entry is None:
+            raise RunRejected(f"分区 {part!r} 未在 manifest 登记")
+        fpath = repo_root / "data" / part
+        if file_blake3(fpath) != entry["blake3"]:
+            raise RunRejected(f"分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
+        df = pl.read_parquet(fpath, columns=["ts_utc_ms", "bid", "ask"])
+        ticks.extend(Tick(t, b, a) for t, b, a in df.iter_rows())
+    ticks.sort(key=lambda t: t.ts_utc_ms)
+    return ticks, manifest["manifest_hash"]
+
+
+def _build_engine(repo_root: Path, cfg: RunConfig):
+    """engine/executor/cost 全部由 RunConfig 构造——config.yaml 声称的
+    就是实际执行的，不接受预构造对象。"""
+    from engine.backtest.engine import BacktestEngine
+    from engine.backtest.fills import AccountConfig, RiskConfig, TickExecutor
+    from engine.clock import load_symbol_clock
+    from engine.cost import CostConfig, CostModel
+    from engine.registry import load_symbol
+
+    spec = load_symbol(repo_root / "symbols" / f"{cfg.symbol}.yaml")
+    cost = CostModel(
+        CostConfig(commission_per_side_usd_per_lot=cfg.commission_per_side_usd_per_lot,
+                   slippage_k=dict(cfg.slippage_k)),
+        swap=spec.swap, tick_value=spec.tick_value, tick_size=spec.tick_size)
+    account = AccountConfig(balance_usd=cfg.balance_usd, leverage=cfg.leverage)
+    executor = TickExecutor(spec, cost, RiskConfig(usd_per_r=cfg.usd_per_r), account)
+    return BacktestEngine(symbol=cfg.symbol, executor=executor, account=account,
+                          clock=load_symbol_clock(cfg.symbol),
+                          timeframe_ms=cfg.timeframe_ms, hist_len=cfg.hist_len,
+                          vol_window=cfg.vol_window)
+
+
 def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
                  trial_id: str, hypothesis_id: str, stage: str,
-                 config: dict, data_manifest_hash: str,
-                 partitions_read: list[str], seeds: dict | None,
-                 engine, ticks: Iterable[Tick], strategy) -> str:
-    """回测的标准入口：闸门 → 引擎 → 四件套 + metrics → 原子提交。
-    绕开本入口直接跑引擎不产生 runs/ 条目——按铁律 3，没有产物的结论
-    不存在。返回 run_id。"""
+                 config: RunConfig, partitions: list[str],
+                 seeds: dict | None = None,
+                 strategy_factory: Callable | None = None) -> str:
+    """回测的标准入口：闸门 → 由 config 构造引擎 → manifest 绑定的数据 →
+    四件套 + metrics → 原子提交。engine/strategy/ticks 均由 config 与
+    manifest 派生，不接受外部注入——消除"config 声称 A、实际执行 B"。
+    strategy_factory 仅接受 params（无数据通道）；缺省从
+    config.strategy_name 导入。绕开本入口直接跑引擎不产生 runs/ 条目
+    ——按铁律 3，没有产物的结论不存在。返回 run_id。"""
     from engine.backtest.artifacts import write_artifacts
+
+    if not isinstance(config, RunConfig):
+        raise RunRejected("config 必须是 RunConfig（pydantic）实例")
+    factory = strategy_factory or resolve_factory(config.strategy_name)
+    ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
+    engine = _build_engine(repo_root, config)
+    strategy = factory(config.strategy_params)     # 工厂只见参数，不见数据
 
     with start_run(repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
                    trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
-                   config=config, data_manifest_hash=data_manifest_hash,
-                   partitions_read=partitions_read, seeds=seeds) as ctx:
+                   config=config.canonical(), data_manifest_hash=data_manifest_hash,
+                   partitions_read=partitions, seeds=seeds) as ctx:
         result = engine.run(ticks, strategy)
         write_artifacts(result, ctx.tmp_dir)
-        ex = result.exec_result
-        metrics = {
-            "n_bars": result.n_bars,
-            "n_decisions": len(ex.decisions),
-            "n_trades": len(ex.trades),
-            "n_rejects": sum(1 for d in ex.decisions if d.action == "reject"),
-            "final_balance_micro_usd": (result.equity_rows[-1][1]
-                                        if result.equity_rows else None),
-            "final_equity_micro_usd": (result.equity_rows[-1][2]
-                                       if result.equity_rows else None),
-        }
-        ctx.path("metrics.json").write_bytes(canonical_json_bytes(metrics) + b"\n")
+        ctx.path("metrics.json").write_bytes(
+            canonical_json_bytes(_metrics_dict(result)) + b"\n")
     return ctx.run_id
+
+
+def _metrics_dict(result) -> dict:
+    ex = result.exec_result
+    return {
+        "n_bars": result.n_bars,
+        "n_decisions": len(ex.decisions),
+        "n_trades": len(ex.trades),
+        "n_rejects": sum(1 for d in ex.decisions if d.action == "reject"),
+        "final_balance_micro_usd": (result.equity_rows[-1][1]
+                                    if result.equity_rows else None),
+        "final_equity_micro_usd": (result.equity_rows[-1][2]
+                                   if result.equity_rows else None),
+    }
 
 
 # ---------- replay --verify ----------
@@ -279,15 +405,28 @@ def verify_meta_consistency(run_dir: Path) -> list[str]:
 
 
 def replay_verify(runs_dir: Path, run_id: str,
-                  rerun: Callable[[Path], None]) -> dict:
+                  rerun: Callable[[Path], None],
+                  ledger: TrialLedger | None = None) -> dict:
     """临时目录重跑 + 逐文件比较内容哈希 + meta 自洽性（§7.5）。
-    meta.json 的 ts/trial 依定义随次变化，不参与逐字节比较，
-    但其可复现字段经 verify_meta_consistency 交叉验证。"""
+    meta.json 的 ts/trial 依定义随次变化，不参与逐字节比较，但：
+    - meta["run_id"] 必须等于目录名/查询参数（协同伪造 git_sha + 重算
+      run_id 而保留旧目录名 → 检出，Codex 三审 2026-07-25）
+    - 传入 ledger 时另验：该 run_id 有 completed 行（外部绑定）。"""
     original = runs_dir / run_id
     if not original.exists():
         raise RunRejected(f"run {run_id} 不存在")
+    problems = verify_meta_consistency(original)
+    meta = json.loads((original / "meta.json").read_text())
+    if meta.get("run_id") != run_id:
+        problems.append(
+            f"meta.run_id={meta.get('run_id')!r} 与目录名/查询 {run_id!r} 不符")
+    if ledger is not None:
+        ok = any(e.get("run_id") == run_id and e["status"] == "completed"
+                 for e in ledger.entries())
+        if not ok:
+            problems.append("ledger 中没有该 run_id 的 completed 行")
     report: dict = {"run_id": run_id, "files": {}, "identical": True,
-                    "meta_problems": verify_meta_consistency(original)}
+                    "meta_problems": problems}
     if report["meta_problems"]:
         report["identical"] = False
     with tempfile.TemporaryDirectory() as td:

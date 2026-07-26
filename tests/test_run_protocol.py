@@ -91,7 +91,7 @@ def test_gate_context_cannot_be_constructed_directly(tmp_path):
 def test_unregistered_and_wrong_binding_rejected(tmp_path):
     repo = _git_repo(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    with pytest.raises(RunRejected, match="未在 ledger 登记"):
+    with pytest.raises(RunRejected, match="未登记"):
         _start(repo, tmp_path / "runs", led)
     _register(led)
     with pytest.raises(RunRejected):              # hypothesis 不匹配也拒
@@ -125,7 +125,7 @@ def test_with_statement_keeps_config_snapshot(tmp_path):
     statuses = [e["status"] for e in led.entries() if e["trial_id"] == "T-1"]
     assert statuses == ["registered", "running", "completed"]
     # 登记已被消耗：不重新登记不得再跑
-    with pytest.raises(RunRejected, match="未在 ledger 登记|已被消耗"):
+    with pytest.raises(RunRejected, match="未登记|已被消耗"):
         _start(repo, runs, led)
     # 重新登记后，同输入 → 同 run_id → 指向已有产物
     _register(led)
@@ -193,68 +193,135 @@ def test_replay_verify_catches_forged_meta(tmp_path):
     assert any("run_id" in p for p in rep["meta_problems"])
 
 
-# ---------- run_backtest：标准入口端到端 ----------
+# ---------- run_backtest：标准入口端到端（config 构造引擎 + manifest 绑定数据） ----------
 
-def test_run_backtest_end_to_end(tmp_path):
+def _make_repo_with_data(tmp_path):
+    """tmp git 仓库 + XAUUSD 风格 RunConfig 所需的 manifest 登记数据。"""
     from datetime import UTC, datetime
-    from engine.backtest import AccountConfig, Open, RiskConfig, Tick, TickExecutor
-    from engine.backtest.engine import BacktestEngine
-    from engine.backtest.run import run_backtest
-    from engine.clock import load_symbol_clock
-    from engine.cost import CostConfig, CostModel
-    from engine.registry import SymbolSpec
+    import polars as pl
+    from engine.data.store import update_manifest, write_parquet_deterministic
 
-    spec = SymbolSpec.model_validate({
-        "symbol": "TEST", "asset_class": "metal",
-        "base_ccy": "XAU", "quote_ccy": "USD", "profit_ccy": "USD", "margin_ccy": "USD",
-        "tick_size": 0.01, "tick_value": 1.0, "contract_size": 100,
-        "min_lot": 0.01, "lot_step": 0.01, "max_lot": 100.0,
-        "stops_level_points": 0, "freeze_level_points": 0,
-        "filling_modes": ["IOC"], "account_margin_mode": "hedging",
-        "swap": {"mode": "points", "long": -10.0, "short": 5.0,
-                 "triple_day": "wednesday",
-                 "charge_time": "17:00 America/New_York"},
-        "spec_valid_from": "2026-01-01", "broker_aliases": {"ftmo": "TEST"},
-        "sessions": [], "structural_events": [], "regime_breaks": [],
-        "data_sources": {"tick": {"provider": "dukascopy", "symbol": "TEST",
-                                  "start": "2020-01-01"}},
-        "market_structure_doc": "docs/market-structure/test.md"})
-    cost = CostModel(CostConfig(0.0), swap=spec.swap, tick_value=1.0, tick_size=0.01)
-    account = AccountConfig(balance_usd=100_000.0, leverage=100.0)
-    executor = TickExecutor(spec, cost, RiskConfig(usd_per_r=100.0), account)
-    engine = BacktestEngine(symbol="TEST", executor=executor, account=account,
-                            clock=load_symbol_clock("XAUUSD"))
+    repo = _git_repo(tmp_path)
+    # 真实 registry（2026-07-25 已全部核实，executor fail-closed 可通过）
+    real_yaml = Path(__file__).resolve().parents[1] / "symbols" / "XAUUSD.yaml"
+    (repo / "symbols").mkdir()
+    (repo / "symbols" / "XAUUSD.yaml").write_bytes(real_yaml.read_bytes())
+    t0 = int(datetime(2024, 1, 16, 14, 0, tzinfo=UTC).timestamp() * 1000)
+    df = pl.DataFrame({
+        "ts_utc_ms": [t0 + i * 30_000 for i in range(6)],
+        "bid": [2000.0 + i * 0.1 for i in range(6)],
+        "ask": [2000.05 + i * 0.1 for i in range(6)],
+    })
+    part = "curated/ticks/XAUUSD/2024/01.parquet"
+    fpath = repo / "data" / part
+    fpath.parent.mkdir(parents=True)
+    write_parquet_deterministic(df, fpath)
+    update_manifest({part: fpath}, path=repo / "data" / "manifest.json",
+                    base_dir=repo / "data")
+    import subprocess
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "data"], cwd=repo, check=True,
+                   capture_output=True)
+    return repo, part
+
+
+def _buy_once_factory(params: dict):
+    from engine.backtest import Open
 
     class BuyOnce:
-        params: dict = {}
+        params_spec: dict = {}
         declared_state = {"done": False}
         def on_bar(self, ctx, state):
             if not state["done"]:
                 state["done"] = True
-                return [Open(1, 1.0, ctx.hist[0].close - 1.0, None, "t1")], state
+                return [Open(1, params.get("size_r", 1.0),
+                             ctx.hist[0].close - 1.0, None, "t1")], state
             return [], state
+    return BuyOnce()
 
-    t0 = int(datetime(2024, 1, 16, 14, 0, tzinfo=UTC).timestamp() * 1000)
-    ticks = [Tick(t0 + i * 30_000, 2000.0 + i * 0.1, 2000.05 + i * 0.1)
-             for i in range(6)]
 
-    repo, runs = _git_repo(tmp_path), tmp_path / "runs"
+def _run_cfg():
+    from engine.backtest.run import RunConfig
+    return RunConfig(symbol="XAUUSD", usd_per_r=100.0, balance_usd=100_000.0,
+                     leverage=100.0, commission_per_side_usd_per_lot=0.0,
+                     strategy_name="tests.test_run_protocol:_buy_once_factory",
+                     strategy_params={"size_r": 1.0})
+
+
+def test_run_backtest_end_to_end(tmp_path):
+    from engine.backtest.run import run_backtest
+    repo, part = _make_repo_with_data(tmp_path)
+    cfg = _run_cfg()
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
-    cfg = {"strategy": "buy_once", "usd_per_r": 100.0}
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
-                "config_hash": config_hash(cfg), "status": "registered"})
-
+                "config_hash": config_hash(cfg.canonical()),
+                "status": "registered"})
+    runs = tmp_path / "runs"
     run_id = run_backtest(
         repo_root=repo, runs_dir=runs, ledger=led, trial_id="T-9",
-        hypothesis_id="H-001", stage="S3", config=cfg,
-        data_manifest_hash="dm", partitions_read=["ticks/TEST/2024/01"],
-        seeds={}, engine=engine, ticks=ticks, strategy=BuyOnce())
-
+        hypothesis_id="H-001", stage="S3", config=cfg, partitions=[part])
     final = runs / run_id
     for name in REQUIRED_ARTIFACTS + ("meta.json",):
-        assert (final / name).exists(), name
+        assert (final / name).exists() and (final / name).stat().st_size > 0, name
     metrics = json.loads((final / "metrics.json").read_text())
     assert metrics["n_decisions"] == 1 and metrics["n_bars"] >= 2
     meta = json.loads((final / "meta.json").read_text())
-    assert meta["partitions_read"] == ["ticks/TEST/2024/01"]
+    assert meta["partitions_read"] == [part]
+    # data_manifest_hash 来自 manifest 本体，不是调用方口头值
+    manifest = json.loads((repo / "data" / "manifest.json").read_text())
+    assert meta["data_manifest_hash"] == manifest["manifest_hash"]
     assert led.latest("T-9")["status"] == "completed"
+
+
+def test_run_backtest_rejects_tampered_partition(tmp_path):
+    """分区文件被改动（与 manifest 哈希不符）→ 拒绝运行——ticks 真实来源
+    由 manifest 绑定（Codex 三审 2026-07-25）。"""
+    from engine.backtest.run import run_backtest
+    repo, part = _make_repo_with_data(tmp_path)
+    cfg = _run_cfg()
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
+                "config_hash": config_hash(cfg.canonical()),
+                "status": "registered"})
+    (repo / "data" / part).write_bytes(b"tampered")
+    with pytest.raises(RunRejected, match="manifest 哈希不符"):
+        run_backtest(repo_root=repo, runs_dir=tmp_path / "runs", ledger=led,
+                     trial_id="T-9", hypothesis_id="H-001", stage="S3",
+                     config=cfg, partitions=[part])
+
+
+def test_concurrent_registration_consumed_once(tmp_path):
+    """并发复现（Codex 三审）：同一条登记在 barrier 并发下只能启动一个
+    context——检查与消费在 ledger 锁内原子完成。"""
+    import threading
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    barrier = threading.Barrier(2)
+    outcomes = []
+
+    def attempt():
+        barrier.wait()
+        try:
+            ctx = _start(repo, runs, led)
+            outcomes.append(("ok", ctx))
+        except RunRejected as e:
+            outcomes.append(("rejected", str(e)))
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    kinds = sorted(k for k, _ in outcomes)
+    assert kinds == ["ok", "rejected"], outcomes
+    statuses = [e["status"] for e in led.entries() if e["trial_id"] == "T-1"]
+    assert statuses == ["registered", "running"]      # 只消耗一次
+
+
+def test_corrupt_ledger_cannot_authorize_run(tmp_path):
+    """内部断链的 ledger 不得授权运行（Codex 三审：旧实现只验尾行）。"""
+    repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
+    _register(led)                                     # 两行，篡改第一行
+    lines = (led.path).read_text().splitlines()
+    doctored = json.loads(lines[0])
+    doctored["status"] = "completed"
+    lines[0] = json.dumps(doctored, ensure_ascii=False, sort_keys=True)
+    led.path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(RunRejected):
+        _start(repo, runs, led)

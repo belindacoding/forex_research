@@ -39,8 +39,8 @@ from engine.backtest.quant import Quantizer, to_micro
 from engine.cost.model import CostModel
 from engine.registry import SymbolSpec
 
-FILL_MODEL_VERSION = "fm-1.2.0"   # 1.2.0: free margin 计浮亏；整数域舍入改
-                                   # half-away（与 MQL5 MathRound 对齐）
+FILL_MODEL_VERSION = "fm-1.3.0"   # 1.3.0: 开仓佣金即时入账 + swap 持仓期
+                                   # 逐次计提（账户路径实时口径）
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,8 @@ class Position:
     open_ticks: int
     sl_ticks: int | None
     tp_ticks: int | None
-    margin_usd: float = 0.0      # 开仓时锁定的占用保证金
+    margin_usd: float = 0.0        # 开仓时锁定的占用保证金
+    swap_accrued_usd: float = 0.0  # 持仓期间逐次计提的 swap（随 charge 时点累计）
 
 
 @dataclass
@@ -117,14 +118,33 @@ class TickExecutor:
         self._positions: dict[str, Position] = {}
         self._queue: list[ScheduledIntent] = []
         self._seq = 0
-        self._realized_net_usd = 0.0     # 已实现净盈亏（含佣金与 swap）
+        self._realized_net_usd = 0.0     # 已实现净盈亏（开仓佣金即时入账）
+        self._next_charge_ms: int | None = None
 
     def schedule(self, intents: list[Intent], decided_at_ms: int) -> None:
         """登记一批 Intent（bar 收盘决策）。要求按时间顺序调用。"""
         for it in intents:
             self._queue.append(ScheduledIntent(decided_at_ms, it))
 
+    def _accrue_swap(self, tick: Tick) -> None:
+        """跨过 charge 时点时给全部在持仓位计提 swap（账户路径实时反映
+        rollover，而非平仓一次结算——Codex 三审 2026-07-25）。"""
+        if self._next_charge_ms is None:
+            self._next_charge_ms, self._next_charge_wd = \
+                self.cost.next_charge_after(tick.ts_utc_ms)
+        while tick.ts_utc_ms >= self._next_charge_ms:
+            if self._positions:
+                mult = self.cost.night_multiplier(self._next_charge_wd)
+                for pos in self._positions.values():
+                    pos.swap_accrued_usd += (
+                        mult * self.cost.swap_usd_per_lot_night(pos.direction)
+                        * self.q.steps_to_lots(pos.steps))
+            self._next_charge_ms, self._next_charge_wd = \
+                self.cost.next_charge_after(self._next_charge_ms)
+
     def on_tick(self, tick: Tick) -> None:
+        # 0) swap 计提（时点先于本 tick 的一切成交活动）
+        self._accrue_swap(tick)
         # 1) 已有持仓的 SL/TP（登记顺序）
         for tag in list(self._positions):
             pos = self._positions[tag]
@@ -266,14 +286,14 @@ class TickExecutor:
             return
 
         # 保证金 v1（§7.3.6 保证金不足拒单）：free margin 按 equity 口径
-        # （含已有持仓浮动盈亏，与引擎快照一致）——否则浮亏中的账户仍能
-        # 无限开仓（Codex 审查 2026-07-25）
+        # （含浮动盈亏与已计提 swap，与引擎快照一致）
         open_price = q.ticks_to_price(entry_quote_ticks)
         margin_req = lots * spec.contract_size * open_price / self.account.leverage
         used = sum(p.margin_usd for p in positions.values())
         floating = self._floating_pnl_usd(positions, tick)
+        accrued = sum(p.swap_accrued_usd for p in positions.values())
         free = (self.account.balance_usd + self._realized_net_usd
-                + floating - used)
+                + floating + accrued - used)
         if margin_req > free + 1e-9:
             self._reject(res, tick, seq, it.tag, "insufficient_margin",
                          it.direction, it.size_r, sl_ticks, tp_ticks)
@@ -281,6 +301,10 @@ class TickExecutor:
 
         slip = self.cost.slippage_ticks("market", self.sigma_ticks)
         fill_ticks = entry_quote_ticks + slip * it.direction   # 滑点朝不利方向
+
+        # 开仓侧佣金即时入账——持仓期间的账户路径必须反映已发生成本
+        # （Codex 三审 2026-07-25）
+        self._realized_net_usd -= self.cost.cfg.commission_per_side_usd_per_lot * lots
 
         positions[it.tag] = Position(
             tag=it.tag, direction=it.direction, steps=steps,
@@ -362,9 +386,14 @@ class TickExecutor:
         lots = self.q.steps_to_lots(close_steps)
         pnl = (pos.direction * (close_ticks - pos.open_ticks)
                * self.spec.tick_value * lots)
+        # swap 取持仓期间逐次计提的份额（部分平仓按比例）；佣金开仓侧已
+        # 入账，此处只入平仓侧——记录字段仍为整笔往返口径
+        frac = close_steps / pos.steps
+        swap = pos.swap_accrued_usd * frac
+        pos.swap_accrued_usd -= swap
         commission = self.cost.commission_roundturn_usd(lots)
-        swap = self.cost.swap_usd(pos.direction, lots, pos.open_ts_ms, tick.ts_utc_ms)
-        self._realized_net_usd += pnl - commission + swap
+        self._realized_net_usd += (pnl + swap
+                                   - self.cost.cfg.commission_per_side_usd_per_lot * lots)
         res.trades.append(TradeRecord(
             open_ts_utc_ms=pos.open_ts_ms, close_ts_utc_ms=tick.ts_utc_ms,
             tag=pos.tag, direction=pos.direction, volume_steps=close_steps,

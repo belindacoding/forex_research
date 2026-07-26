@@ -127,12 +127,14 @@ def test_equity_path_hand_computed():
     eng, strat = _engine(), BuyOnce()
     res = eng.run(TICKS, strat)
     assert res.n_bars == 2
-    (ts0, b0, e0), (ts1, b1, e1) = res.equity_rows
+    (ts0, b0, e0), (ts1, b1, e1), (ts2, b2, e2) = res.equity_rows
     assert (ts0, ts1) == (T0 + 60_000, T0 + 120_000)
     assert b0 == e0 == 100_000_000_000               # bar0 收盘时还没有持仓
     # bar1 收盘：浮盈 = (200055 − 200005) ticks × 1 USD × 1.00 lot = +50 USD
     assert b1 == 100_000_000_000
     assert e1 == 100_050_000_000
+    # 终态行（末 tick 后）：本例末 tick 无成交，与 bar1 收盘一致
+    assert (ts2, b2, e2) == (T0 + 120_000, 100_000_000_000, 100_050_000_000)
 
 
 def test_snapshot_precedes_current_tick():
@@ -166,7 +168,8 @@ def test_artifacts_deterministic(tmp_path):
     dec = pl.read_parquet(d1 / "decisions.parquet")
     assert dec["action"].to_list() == ["open"]
     eq = pl.read_parquet(d1 / "equity.parquet")
-    assert eq["equity_micro_usd"].to_list() == [100_000_000_000, 100_050_000_000]
+    assert eq["equity_micro_usd"].to_list() == [
+        100_000_000_000, 100_050_000_000, 100_050_000_000]   # 含终态行
 
 
 # ---------- Codex 二审回归（2026-07-25） ----------
@@ -220,3 +223,16 @@ def test_declared_state_not_polluted_across_runs():
     r2 = _engine().run(TICKS, strat)             # 同一策略对象再跑一次
     assert strat.declared_state == {"seen": []}  # 模板未被污染
     assert r1.exec_result.decisions == r2.exec_result.decisions
+
+
+def test_final_row_captures_last_tick_fill():
+    """末 tick 上发生的成交必须反映在终态行（Codex 三审复现场景：
+    末 tick 平仓 +$42.75 曾被漏记）。SL 恰在最后一个 tick 触发。"""
+    ticks = TICKS + [Tick(T0 + 150 * S, 1999.05, 1999.10)]   # 触 SL=1999.05
+    res = _engine().run(ticks, BuyOnce())
+    [tr] = res.exec_result.trades                # 平在 199905
+    assert tr.close_price_ticks == 199905
+    ts_f, b_f, e_f = res.equity_rows[-1]
+    assert ts_f == T0 + 150 * S
+    # 实现亏损 = (199905−200005) × 1.00 lot = −100 USD；无持仓 → equity==balance
+    assert b_f == e_f == 99_900_000_000

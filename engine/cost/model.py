@@ -102,9 +102,33 @@ class CostModel:
         single, triple = self.swap_nights(open_ts_ms, close_ts_ms)
         if single + triple == 0:
             return 0.0
+        return self.swap_usd_per_lot_night(direction) * lots * (single + 3 * triple)
+
+    # ---------- 持仓期间逐次计提（账户路径用） ----------
+
+    def swap_usd_per_lot_night(self, direction: int) -> float:
         if self.swap.mode != "points":
             raise NotImplementedError("swap interest 模式在需要的品种出现时实现")
         points = self.swap.long if direction > 0 else self.swap.short
         if points is None:
             raise ValueError("swap.long/short 未核实（null），不得回测隔夜持仓")
-        return points * self.tick_value * lots * (single + 3 * triple)
+        return points * self.tick_value
+
+    def night_multiplier(self, charge_weekday: int) -> int:
+        """该计提日的倍数（三倍日 ×3）。triple_day 未核实 → 拒绝猜测。"""
+        if self.swap.triple_day is None:
+            raise ValueError("swap.triple_day 未核实（null），不得跨计提时点持仓")
+        return 3 if _WEEKDAYS[charge_weekday] == self.swap.triple_day else 1
+
+    def next_charge_after(self, ts_ms: int) -> tuple[int, int]:
+        """严格晚于 ts 的下一个计提时点：(charge_ts_ms, 当地星期序号)。
+        只落在 charge_time 时区的工作日。"""
+        from engine.clock.timebase import dt_to_utc_ms
+        wall, tz = parse_wall_tz(self.swap.charge_time)
+        d = utc_ms_to_dt(ts_ms).astimezone(tz).date()
+        for _ in range(9):
+            cand = dt_to_utc_ms(wall_to_utc(d, wall, tz))
+            if cand > ts_ms and d.weekday() < 5:
+                return cand, d.weekday()
+            d += timedelta(days=1)
+        raise RuntimeError("9 天内未找到计提时点（不可能）")
