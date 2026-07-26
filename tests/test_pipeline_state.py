@@ -1,0 +1,159 @@
+"""M5：S1–S8 状态机 + ledger 迁移行 + holdout 单次解锁 + 文件镜像。"""
+
+from pathlib import Path
+
+import pytest
+
+from engine.ledger import LedgerError, TrialLedger
+from engine.pipeline import state as ps
+from engine.pipeline.hypothesis import render_template
+from engine.pipeline.transitions import (TransitionError, sync_status_mirror,
+                                         transition)
+
+from helpers_m5 import seed_status
+
+
+# ---------- 状态机（纯逻辑） ----------
+
+def test_legal_chain_and_no_skip():
+    assert ps.is_legal_transition("backlog", "s1")
+    assert ps.is_legal_transition("s1", "s2")
+    assert ps.is_legal_transition("s5", "s3")        # S6 带新风险配置回 S4
+    assert not ps.is_legal_transition("backlog", "s2")   # 跳级
+    assert not ps.is_legal_transition("s1", "s3")        # 跳级
+    assert not ps.is_legal_transition("s2", "s1")        # 回退
+    with pytest.raises(ps.IllegalTransition, match="未知"):
+        ps.is_legal_transition("s1", "s99")
+
+
+def test_terminal_states_frozen():
+    for st in ("rejected_s2", "rejected_s5", "promoted"):
+        for target in ("s1", "backlog", "s5"):
+            assert not ps.is_legal_transition(st, target)
+    with pytest.raises(ps.IllegalTransition, match="终局"):
+        ps.check_transition("rejected_s2", "s1")
+
+
+def test_run_stage_query():
+    assert ps.run_stage_allowed("s1", "S2")
+    assert ps.run_stage_allowed("s2", "S3")
+    assert ps.run_stage_allowed("s3", "S4")
+    assert ps.run_stage_allowed("s4", "S5")
+    assert not ps.run_stage_allowed("s1", "S3")
+    assert not ps.run_stage_allowed(None, "S2")
+    with pytest.raises(ps.IllegalTransition, match="不产生 run 产物"):
+        ps.run_stage_allowed("s5", "S6")
+    with pytest.raises(ps.IllegalTransition):
+        ps.required_status_for_stage("S8")
+
+
+# ---------- ledger 迁移行 ----------
+
+def _hyp_file(tmp_path: Path, hid="H-101", status="backlog") -> Path:
+    root = tmp_path / "hypotheses"
+    root.mkdir(exist_ok=True)
+    text = render_template("market_edge", hid, "XAUUSD").replace(
+        "status: backlog", f"status: {status}")
+    # 填满必填面，使 s1 校验可通过（applicable_breaks 交叉核验用真 registry
+    # ——这里不给 repo_root 的 symbols，改走可独立校验的路径：见下方
+    # test_transition_s1_requires_validation 用真仓库根）
+    p = root / f"{hid}.md"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_record_transition_legality_and_run_evidence(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    led.record_transition("H-101", "s1", "dochash")
+    assert led.pipeline_status("H-101") == "s1"
+    # 跳级在 ledger 层拒绝
+    with pytest.raises(LedgerError, match="非法迁移|不可跳级"):
+        led.record_transition("H-101", "s3", "dochash")
+    # s1 → s2 需要 S2 completed run 佐证
+    with pytest.raises(LedgerError, match="completed run"):
+        led.record_transition("H-101", "s2", "dochash")
+    led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
+                "config_hash": "c", "status": "registered"})
+    led.append({"trial_id": "T-x", "hypothesis_id": "H-101", "stage": "S2",
+                "config_hash": "c", "status": "completed", "run_id": "r1"})
+    led.record_transition("H-101", "s2", "dochash")
+    assert led.pipeline_status("H-101") == "s2"
+
+
+def test_holdout_unlock_once_rejected_at_ledger_layer(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    row = led.unlock_holdout("H-101")
+    assert row["status"] == "holdout_unlocked"
+    assert led.has_holdout_unlock("H-101")
+    with pytest.raises(LedgerError, match="只能解锁一次"):
+        led.unlock_holdout("H-101")            # 重复解锁在 ledger 层拒绝
+    led.unlock_holdout("H-102")                # 其他 hypothesis 不受影响
+    # 链上可审计：两条 holdout 行
+    assert sum(1 for e in led.entries()
+               if e["status"] == "holdout_unlocked") == 2
+
+
+# ---------- transition 工具（文件镜像） ----------
+
+def test_transition_writes_mirror_and_rejects_illegal(tmp_path, monkeypatch):
+    repo = tmp_path
+    (repo / "symbols").mkdir()
+    real = Path(__file__).resolve().parents[1] / "symbols" / "XAUUSD.yaml"
+    (repo / "symbols" / "XAUUSD.yaml").write_bytes(real.read_bytes())
+    p = _hyp_file(repo)
+    # 模板本身是占位符——s1 必须被校验器打回（S1 晋级条件就是 schema 校验）
+    led = TrialLedger(repo / "ledger" / "trials.jsonl")
+    from engine.pipeline.hypothesis import HypothesisError
+    with pytest.raises(HypothesisError):
+        transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
+                   to_status="s1")
+    assert led.pipeline_status("H-101") is None      # 不落账
+
+    # 填好必填面后 s1 通过，文件镜像被改写
+    filled = p.read_text().replace("applicable_breaks: []   # 必填：声明适用的 regime break（registry 中已声明的 id）",
+                                   "applicable_breaks: [lbma_electronic]")
+    filled = filled.replace('cell: "<Edge 矩阵单元格，如 SF·T>"', "cell: SF·T")
+    for ph, txt in (("<一句话可检验命题：谁、在什么时点、因什么被迫交易，价格因此如何偏离。>", "PM 定盘前有可预测漂移。"),
+                    ("<必填。对手方是谁、为什么他们接受这个成本。填不出来就不要写这个策略。>", "被迫在定盘价交易的商业套保盘。"),
+                    ("<若假设为真，数据必须呈现什么；呈现什么则假设被证伪。>", "定盘前 30 分钟收益均值显著非零。"),
+                    ("<针对 applicable_breaks 中每个断点的前后对比方案。>", "2015-03-20 前后分段对比效应方向与幅度。")):
+        filled = filled.replace(ph, txt)
+    filled = filled.replace("- 样本量下限：", "- 样本量下限：500")
+    filled = filled.replace("- 显著性阈值（含多重检验修正后）：", "- 显著性阈值（含多重检验修正后）：0.01")
+    filled = filled.replace("- 参数搜索空间大小：", "- 参数搜索空间大小：4")
+    filled = filled.replace("- walk-forward 方案（anchored/rolling、purge、embargo）：",
+                            "- walk-forward 方案（anchored/rolling、purge、embargo）：anchored/4h/1d")
+    filled = filled.replace("- holdout 衰减允许值：", "- holdout 衰减允许值：50%")
+    filled = filled.replace("- 提前终止条件：", "- 提前终止条件：样本不足即停")
+    p.write_text(filled, encoding="utf-8")
+    row = transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
+                     to_status="s1")
+    assert row["stage"] == "s1"
+    assert "status: s1" in p.read_text()
+    assert led.pipeline_status("H-101") == "s1"
+
+    # 非法跳级（工具层早失败，ledger 不落账）
+    from engine.pipeline.state import IllegalTransition
+    with pytest.raises(IllegalTransition):
+        transition(repo_root=repo, ledger=led, hypothesis_id="H-101",
+                   to_status="s3")
+    # 手改镜像不影响权威状态；--sync 拉回
+    p.write_text(p.read_text().replace("status: s1", "status: s4"),
+                 encoding="utf-8")
+    assert sync_status_mirror(repo_root=repo, ledger=led,
+                              hypothesis_id="H-101") == "s1"
+    assert "status: s1" in p.read_text()
+
+
+def test_sync_requires_transition_record(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    _hyp_file(tmp_path, hid="H-102")
+    with pytest.raises(TransitionError, match="无迁移记录"):
+        sync_status_mirror(repo_root=tmp_path, ledger=led,
+                           hypothesis_id="H-102")
+
+
+def test_seed_status_helper_matches_engine_query(tmp_path):
+    led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-103", "s2")
+    assert led.pipeline_status("H-103") == "s2"

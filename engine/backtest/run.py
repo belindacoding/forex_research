@@ -39,12 +39,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from engine.backtest.fills import FILL_MODEL_VERSION
 from engine.ledger import LedgerError, TrialLedger
 
-RUN_PROTOCOL_VERSION = "run-1.3.0"   # 1.3.0: stage 进 run_id、TOCTOU 消除、
+RUN_PROTOCOL_VERSION = "run-1.4.0"   # 1.4.0: stage 白名单升级为状态机查询 +
+                                      # S3/S4/S5 阶段前置证据闸门 + holdout
+                                      # 分区锁 + S2 screen 产物集（M5）
+                                      # 1.3.0: stage 进 run_id、TOCTOU 消除、
                                       # seeds 时序契约、产物 schema 校验
 
+# 回测阶段（S3/S4/S5）产物七件套；S2 screen 产物三件套（无交易模拟，§4）
 REQUIRED_ARTIFACTS = ("config.yaml", "metrics.json", "decisions.parquet",
                       "trades.parquet", "equity.parquet",
                       "account_events.parquet")
+REQUIRED_ARTIFACTS_SCREEN = ("config.yaml", "metrics.json", "screen.parquet")
+
+
+def required_artifacts_for(stage: str) -> tuple[str, ...]:
+    return REQUIRED_ARTIFACTS_SCREEN if stage == "S2" else REQUIRED_ARTIFACTS
 
 _GATE = object()   # RunContext 的私有构造令牌：只有 start_run 持有
 
@@ -75,6 +84,14 @@ class RunConfig(BaseModel):
         default_factory=lambda: {"market": 0.0, "stop": 0.0})
     strategy_name: str            # "package.module:factory" 可导入路径
     strategy_params: dict = Field(default_factory=dict)
+    # 宏观特征（M5 runner 统一重建，§7.4/m5-backlog 2）：特征名 →
+    # manifest 登记的宏观分区键（curated/macro/...）。runner 按
+    # available_at ≤ bar_ts 构造 as-of 序列注入 ctx.features——策略
+    # 代码没有 raw 全量数据入口
+    features: dict[str, str] = Field(default_factory=dict)
+    # account_events 粒度（M5，m5-backlog 4）：events = M4 五类行；
+    # tick = 持仓期间每 tick 落行（行数评估见 tools/bench_engine.py）
+    account_events_granularity: str = Field(default="events")
     fill_model_version: str = FILL_MODEL_VERSION
 
     @field_validator("usd_per_r", "balance_usd", "leverage",
@@ -99,29 +116,27 @@ class RunConfig(BaseModel):
     @field_validator("strategy_params")
     @classmethod
     def _v_params(cls, v: dict) -> dict:
-        """递归校验：只允许 JSON 标量/列表/字典，float 必须有限——嵌套
-        NaN 会被 canonical 序列化成 null，造成同 run_id 不同执行
-        （Codex 五审 2026-07-25）。经 canonical 往返返回新副本（深隔离）。"""
-        def walk(x, path):
-            if isinstance(x, bool) or x is None or isinstance(x, (str, int)):
-                return
-            if isinstance(x, float):
-                if not math.isfinite(x):
-                    raise ValueError(f"strategy_params{path} 非有限数: {x!r}")
-                return
-            if isinstance(x, list):
-                for i, e in enumerate(x):
-                    walk(e, f"{path}[{i}]")
-                return
-            if isinstance(x, dict):
-                for k, e in x.items():
-                    if not isinstance(k, str):
-                        raise ValueError(f"strategy_params{path} 键必须为 str: {k!r}")
-                    walk(e, f"{path}.{k}")
-                return
-            raise ValueError(f"strategy_params{path} 类型不可序列化: {type(x)}")
-        walk(v, "")
-        return json.loads(canonical_json_bytes(v))
+        return validate_params_tree(v, "strategy_params")
+
+    @field_validator("features")
+    @classmethod
+    def _v_features(cls, v: dict) -> dict:
+        for k, part in v.items():
+            if not isinstance(k, str) or not k:
+                raise ValueError(f"特征名必须为非空 str: {k!r}")
+            if not isinstance(part, str) or not part.startswith("curated/macro/"):
+                raise ValueError(
+                    f"特征 {k!r} 的数据源必须是 curated/macro/ 分区键: {part!r}"
+                    "（宏观特征只能来自三时间戳契约数据，§7.4）")
+        return dict(v)
+
+    @field_validator("account_events_granularity")
+    @classmethod
+    def _v_gran(cls, v: str) -> str:
+        if v not in ("events", "tick"):
+            raise ValueError(
+                f"account_events_granularity 必须是 events|tick: {v!r}")
+        return v
 
     @field_validator("fill_model_version")
     @classmethod
@@ -137,6 +152,32 @@ class RunConfig(BaseModel):
 
 
 # ---------- 规范化与哈希 ----------
+
+def validate_params_tree(v: dict, label: str) -> dict:
+    """递归校验：只允许 JSON 标量/列表/字典，float 必须有限——嵌套
+    NaN 会被 canonical 序列化成 null，造成同 run_id 不同执行
+    （Codex 五审 2026-07-25）。经 canonical 往返返回新副本（深隔离）。"""
+    def walk(x, path):
+        if isinstance(x, bool) or x is None or isinstance(x, (str, int)):
+            return
+        if isinstance(x, float):
+            if not math.isfinite(x):
+                raise ValueError(f"{label}{path} 非有限数: {x!r}")
+            return
+        if isinstance(x, list):
+            for i, e in enumerate(x):
+                walk(e, f"{path}[{i}]")
+            return
+        if isinstance(x, dict):
+            for k, e in x.items():
+                if not isinstance(k, str):
+                    raise ValueError(f"{label}{path} 键必须为 str: {k!r}")
+                walk(e, f"{path}.{k}")
+            return
+        raise ValueError(f"{label}{path} 类型不可序列化: {type(x)}")
+    walk(v, "")
+    return json.loads(canonical_json_bytes(v))
+
 
 def canonical_json_bytes(obj) -> bytes:
     """键排序、紧凑分隔、禁 NaN/Inf 的规范化 JSON。float 用 Python repr
@@ -204,7 +245,30 @@ def env_manifest(repo_root: Path) -> dict:
         "numba": numba_ver,
         "fill_model_version": FILL_MODEL_VERSION,
         "run_protocol_version": RUN_PROTOCOL_VERSION,
+        # M5：每个语义模块带版本号进 env_hash → run_id（契约延续）
+        "engine_version": _engine_version(),
+        "pipeline_version": _pipeline_version(),
+        "stats_versions": _stats_versions(),
     }
+
+
+def _engine_version() -> str:
+    from engine.backtest.engine import ENGINE_VERSION
+    return ENGINE_VERSION
+
+
+def _pipeline_version() -> str:
+    from engine.pipeline.state import PIPELINE_VERSION
+    return PIPELINE_VERSION
+
+
+def _stats_versions() -> dict:
+    from engine.stats.dsr import STATS_DSR_VERSION
+    from engine.stats.holdout import STATS_HOLDOUT_VERSION
+    from engine.stats.s2 import STATS_S2_VERSION
+    from engine.stats.walkforward import STATS_WF_VERSION
+    return {"dsr": STATS_DSR_VERSION, "walkforward": STATS_WF_VERSION,
+            "holdout": STATS_HOLDOUT_VERSION, "s2": STATS_S2_VERSION}
 
 
 def make_run_id(cfg_hash: str, data_manifest_hash: str, git_sha: str,
@@ -310,8 +374,28 @@ class RunContext:
         """格式 + schema 校验：parquet 列名**与 dtype** 必须与 §7.3.9 契约
         一致（只比列名时五列全写成 Utf8 也能 completed——M4 四审），
         metrics 必含关键键；account_events 另验非空、无 null、严格时序
-        与开局基准行契约。"""
+        与开局基准行契约。S2 screen 产物走独立校验（无交易模拟，§4）。"""
         import polars as pl
+
+        if self.meta["stage"] == "S2":
+            for name in REQUIRED_ARTIFACTS_SCREEN:
+                p = self.tmp_dir / name
+                try:
+                    if name == "screen.parquet":
+                        if pl.read_parquet(p).height == 0:
+                            raise ValueError("screen 表为空——零行分析不是结论")
+                    elif name == "metrics.json":
+                        m = json.loads(p.read_text())
+                        if "n_rows" not in m:
+                            raise ValueError("S2 metrics 缺关键键: n_rows")
+                    else:
+                        json.loads(p.read_text())
+                except RunRejected:
+                    raise
+                except Exception as e:
+                    raise RunRejected(f"产物 {name} 校验失败: {e}") from e
+            return
+
         from engine.backtest.artifacts import (_ACCT_SCHEMA, _DEC_SCHEMA,
                                                _EQ_SCHEMA, _TRD_SCHEMA)
         expected_schema = {
@@ -373,8 +457,9 @@ class RunContext:
             return
         try:
             # 完备性：非空常规文件 + 格式可解析（文本冒充 parquet、坏 JSON
-            # 都不能 completed——Codex 四审 2026-07-25）
-            missing = [n for n in REQUIRED_ARTIFACTS
+            # 都不能 completed——Codex 四审 2026-07-25）。产物集按 stage
+            # 取（S2 screen 三件套，回测七件套——M5）
+            missing = [n for n in required_artifacts_for(self.meta["stage"])
                        if not (self.tmp_dir / n).is_file()
                        or (self.tmp_dir / n).stat().st_size == 0]
             if missing:
@@ -419,15 +504,32 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     正常退出即完备性检查 + 原子落盘 + ledger completed。
     登记的检查与消费（写 running 行）在 ledger 的同一把排他锁内原子完成；
     重复 run 在**消费前**拒绝——否则新登记会永久停在 running
-    （Codex 四审 2026-07-25）。"""
-    if stage not in ("S3", "S4", "S5"):
-        raise RunRejected(f"stage {stage!r} 不是回测阶段（S3/S4/S5）——"
-                          "其余阶段的产物不经本入口产生")
+    （Codex 四审 2026-07-25）。
+
+    M5（run-1.4.0）：stage 白名单从字符串集合升级为**状态机查询** +
+    阶段前置证据闸门（S3 向量化证据 / S4 paranoid 报告 / S5 holdout
+    解锁）+ holdout 分区锁——全部在消费登记之前，fail-closed。"""
+    from engine.pipeline.gates import (GateRejected, check_holdout_partitions,
+                                       check_stage_entry)
+
     cfg_hash = config_hash(config)
     seeds = seeds or {}
     validate_seeds(seeds)                          # 键+值域，消费登记之前
 
     sha = git_state(repo_root)                     # dirty → RunRejected
+    try:
+        gate_extra = check_stage_entry(
+            stage=stage, hypothesis_id=hypothesis_id, trial_id=trial_id,
+            ledger=ledger, runs_dir=Path(runs_dir), git_sha=sha,
+            config_hash=cfg_hash)
+        manifest_path = Path(repo_root) / "data" / "manifest.json"
+        if manifest_path.exists():
+            check_holdout_partitions(
+                stage=stage, partitions=list(partitions_read),
+                manifest=json.loads(manifest_path.read_text()),
+                hypothesis_id=hypothesis_id, ledger=ledger)
+    except GateRejected as e:
+        raise RunRejected(str(e)) from e
     env = env_manifest(repo_root)
     env_hash = blake3(canonical_json_bytes(env)).hexdigest()
     run_id = make_run_id(cfg_hash, data_manifest_hash, sha, env_hash, seeds,
@@ -461,6 +563,7 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
         "effective_seeds": effective_seeds,
         "fill_model_version": FILL_MODEL_VERSION,
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        **{f"gate_{k}": v for k, v in gate_extra.items()},
     }
     ctx = RunContext(run_id=run_id, runs_dir=Path(runs_dir), meta=meta,
                      ledger=ledger, _gate=_GATE, repo_root=repo_root)
@@ -481,19 +584,28 @@ def start_run(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
 def resolve_factory(path: str, repo_root: Path | None = None) -> Callable:
     """'package.module:attr' → 可调用工厂。给定 repo_root 时强制模块文件
     位于仓库内——仓库外代码不受记录的 git_sha 约束，不得作为策略来源
-    （Codex 五审 2026-07-25）。"""
+    （Codex 五审 2026-07-25）；并在 **import 之前**做策略编写契约静态
+    检查（随机性施种源、无文件/raw 数据入口——m5-backlog 4）。"""
     import importlib
+    import importlib.util
     mod_name, _, attr = path.partition(":")
     if not attr:
         raise RunRejected(f"strategy_name 须为 'module:factory' 形式: {path!r}")
-    mod = importlib.import_module(mod_name)
     if repo_root is not None:
-        mod_file = getattr(mod, "__file__", None)
+        spec = importlib.util.find_spec(mod_name)
+        mod_file = spec.origin if spec is not None else None
         if mod_file is None or not Path(mod_file).resolve().is_relative_to(
                 Path(repo_root).resolve()):
             raise RunRejected(
                 f"策略模块 {mod_name!r}（{mod_file}）不在仓库内——"
                 "策略代码必须受 git_sha 约束")
+        from engine.pipeline.contract_check import (ContractViolation,
+                                                    check_strategy_source)
+        try:
+            check_strategy_source(Path(mod_file))
+        except ContractViolation as e:
+            raise RunRejected(str(e)) from e
+    mod = importlib.import_module(mod_name)
     return getattr(mod, attr)
 
 
@@ -538,15 +650,72 @@ def _load_ticks_bound(repo_root: Path, partitions: list[str]) -> tuple[list, str
     return tick_stream(), manifest["manifest_hash"]
 
 
-def _build_engine(repo_root: Path, cfg: RunConfig):
+def _load_macro_bound(repo_root: Path,
+                      features: dict[str, str]) -> tuple[dict, list[str]]:
+    """特征名 → manifest 绑定的宏观三时间戳 frame（与 tick 同等强度：
+    分区必须登记且内容哈希一致、契约列齐全）。返回 (frames, 分区键列表)
+    ——宏观分区进 partitions_read，run_id 覆盖全部数据输入（M5）。"""
+    import io
+
+    import polars as pl
+
+    from engine.data.macro import validate_macro_frame
+
+    if not features:
+        return {}, []
+    manifest_path = repo_root / "data" / "manifest.json"
+    if not manifest_path.exists():
+        raise RunRejected("data/manifest.json 不存在——数据未登记不得回测")
+    manifest = json.loads(manifest_path.read_text())
+    frames: dict = {}
+    parts: list[str] = []
+    for name in sorted(features):
+        part = features[name]
+        entry = manifest["files"].get(part)
+        if entry is None:
+            raise RunRejected(f"宏观分区 {part!r} 未在 manifest 登记")
+        raw = (repo_root / "data" / part).read_bytes()
+        if blake3(raw).hexdigest() != entry["blake3"]:
+            raise RunRejected(
+                f"宏观分区 {part!r} 内容与 manifest 哈希不符——数据被改动")
+        df = pl.read_parquet(io.BytesIO(raw))
+        try:
+            validate_macro_frame(df)
+        except ValueError as e:
+            raise RunRejected(f"宏观分区 {part!r} 违反三时间戳契约: {e}") from e
+        frames[name] = df
+        if part not in parts:
+            parts.append(part)
+    return frames, parts
+
+
+def macro_series_from_frames(frames: dict) -> dict:
+    """三时间戳 frame → as-of 查询序列 (available_at 升序数组, 值数组)。
+    行按 (available_at, event_time, vintage) 排序——t 时刻的特征值 =
+    available_at ≤ t 的最后一行（修订以发布时刻为准，§7.4）。"""
+    import numpy as np
+
+    out = {}
+    for name, df in frames.items():
+        s = df.sort(["available_at", "event_time", "vintage"])
+        out[name] = (s["available_at"].to_numpy().astype(np.int64),
+                     s["value"].to_numpy().astype(np.float64))
+    return out
+
+
+def _build_engine(repo_root: Path, cfg: RunConfig, feature_frames: dict | None = None):
     """engine/executor/cost 全部由 RunConfig 构造——config.yaml 声称的
-    就是实际执行的，不接受预构造对象。"""
+    就是实际执行的，不接受预构造对象。feature_frames 仅供 paranoid
+    子进程注入**已截断**的宏观数据（序列化通道）；缺省从 manifest
+    绑定加载。"""
     from engine.backtest.engine import BacktestEngine
     from engine.backtest.fills import AccountConfig, RiskConfig, TickExecutor
     from engine.clock import load_symbol_clock
     from engine.cost import CostConfig, CostModel
     from engine.registry import load_symbol
 
+    if feature_frames is None:
+        feature_frames, _ = _load_macro_bound(repo_root, cfg.features)
     spec = load_symbol(repo_root / "symbols" / f"{cfg.symbol}.yaml")
     cost = CostModel(
         CostConfig(commission_per_side_usd_per_lot=cfg.commission_per_side_usd_per_lot,
@@ -557,7 +726,9 @@ def _build_engine(repo_root: Path, cfg: RunConfig):
     return BacktestEngine(symbol=cfg.symbol, executor=executor, account=account,
                           clock=load_symbol_clock(cfg.symbol),
                           timeframe_ms=cfg.timeframe_ms, hist_len=cfg.hist_len,
-                          vol_window=cfg.vol_window)
+                          vol_window=cfg.vol_window,
+                          feature_series=macro_series_from_frames(feature_frames),
+                          account_events_granularity=cfg.account_events_granularity)
 
 
 def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
@@ -579,16 +750,18 @@ def run_backtest(*, repo_root: Path, runs_dir: Path, ledger: TrialLedger,
     if not isinstance(config, RunConfig):
         raise RunRejected("config 必须是 RunConfig（pydantic）实例")
     ticks, data_manifest_hash = _load_ticks_bound(repo_root, partitions)
+    feature_frames, macro_parts = _load_macro_bound(repo_root, config.features)
 
     with start_run(repo_root=repo_root, runs_dir=runs_dir, ledger=ledger,
                    trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
                    config=config.canonical(), data_manifest_hash=data_manifest_hash,
-                   partitions_read=partitions, seeds=seeds) as ctx:
+                   partitions_read=list(partitions) + macro_parts,
+                   seeds=seeds) as ctx:
         # 模块 import、策略构造与引擎构建全部发生在 start_run **之后**
         # ——apply_seeds 已施加，模块顶层/构造期消耗随机数也可复现
         # （A′ 第 3 项）。params 深拷贝：工厂改自己的副本，不影响快照。
         factory = resolve_factory(config.strategy_name, repo_root=repo_root)
-        engine = _build_engine(repo_root, config)
+        engine = _build_engine(repo_root, config, feature_frames=feature_frames)
         strategy = factory(copy.deepcopy(config.strategy_params))
         result = engine.run(ticks, strategy)
         write_artifacts(result, ctx.tmp_dir)

@@ -27,7 +27,14 @@ from blake3 import blake3
 
 GENESIS = blake3(b"crucible-ledger-genesis").hexdigest()
 
-Status = Literal["registered", "running", "completed", "failed", "abandoned"]
+# M5 新增三种行（不参与 trial 生命周期，不进 count_family）：
+# - transition        S1–S8 状态迁移（stage 字段 = 目标状态；铁律 4 的
+#                     哈希链使状态机历史不可篡改——文件 frontmatter 只是镜像）
+# - holdout_unlocked  §8.3 holdout 解锁事件，每 hypothesis 仅一条
+# - evidence          引擎产证据工件的登记（向量化筛选、paranoid 报告），
+#                     config_hash = 工件内容 blake3，闸门核验文件未被改动
+Status = Literal["registered", "running", "completed", "failed", "abandoned",
+                 "transition", "holdout_unlocked", "evidence"]
 
 _REQUIRED = ("trial_id", "hypothesis_id", "stage", "config_hash", "status")
 
@@ -105,6 +112,115 @@ class TrialLedger:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
         return entry
+
+    def append_checked(self, entry: dict, check) -> dict:
+        """在同一把排他锁内：check(self) → 全链验证 → 追加。check 抛
+        LedgerError 时不写入——「检查并追加」原子完成，与
+        consume_registration 同构（M5 状态迁移/holdout 解锁共用）。"""
+        missing = [k for k in _REQUIRED if k not in entry]
+        if missing:
+            raise LedgerError(f"ledger 条目缺字段: {missing}")
+        entry = dict(entry)
+        entry.setdefault("ts", datetime.now(UTC).isoformat(timespec="seconds"))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            check(self)
+            self._append_locked(fd, entry)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        return entry
+
+    # ---------- M5：状态迁移 / holdout / 证据 ----------
+
+    def pipeline_status(self, hypothesis_id: str) -> str | None:
+        """该 hypothesis 的当前流水线状态（最后一条 transition 行的目标；
+        无迁移记录 → None，视同从未进入 S1）。"""
+        last = None
+        for e in self.entries():
+            if (e["status"] == "transition"
+                    and e["hypothesis_id"] == hypothesis_id):
+                last = e["stage"]
+        return last
+
+    def completed_run_exists(self, hypothesis_id: str, stage: str) -> bool:
+        return any(e["status"] == "completed"
+                   and e["hypothesis_id"] == hypothesis_id
+                   and e["stage"] == stage for e in self.entries())
+
+    def record_transition(self, hypothesis_id: str, to_status: str,
+                          doc_hash: str) -> dict:
+        """登记一次状态迁移（锁内验证合法性 + 阶段 run 佐证）。
+        doc_hash = 迁移时 hypothesis 文件内容的 blake3（镜像溯源）。"""
+        from engine.pipeline.state import (STATUS_NEEDS_COMPLETED_RUN,
+                                           check_transition)
+
+        def _check(led: "TrialLedger") -> None:
+            current = led.pipeline_status(hypothesis_id) or "backlog"
+            try:
+                check_transition(current, to_status)
+            except Exception as e:
+                raise LedgerError(str(e)) from e
+            need_stage = STATUS_NEEDS_COMPLETED_RUN.get(to_status)
+            if need_stage and not led.completed_run_exists(hypothesis_id,
+                                                           need_stage):
+                raise LedgerError(
+                    f"迁移 {hypothesis_id} → {to_status!r} 需要该 hypothesis "
+                    f"在 {need_stage} 阶段的 completed run 佐证——先跑出产物"
+                    "（铁律 3：结论必须是产物）")
+
+        return self.append_checked(
+            {"trial_id": f"pipeline:{hypothesis_id}",
+             "hypothesis_id": hypothesis_id, "stage": to_status,
+             "config_hash": doc_hash, "status": "transition"}, _check)
+
+    def has_holdout_unlock(self, hypothesis_id: str) -> bool:
+        return self.holdout_unlock_entry(hypothesis_id) is not None
+
+    def holdout_unlock_entry(self, hypothesis_id: str) -> dict | None:
+        for e in self.entries():
+            if (e["status"] == "holdout_unlocked"
+                    and e["hypothesis_id"] == hypothesis_id):
+                return e
+        return None
+
+    def unlock_holdout(self, hypothesis_id: str) -> dict:
+        """holdout 解锁事件（§8.3）：每个 hypothesis 只能解锁一次，
+        重复解锁在**本层**锁内拒绝（m5-backlog 第 1 项）。"""
+        def _check(led: "TrialLedger") -> None:
+            prior = led.holdout_unlock_entry(hypothesis_id)
+            if prior is not None:
+                raise LedgerError(
+                    f"{hypothesis_id} 的 holdout 已于 {prior.get('ts')} 解锁"
+                    "——每个 hypothesis 只能解锁一次（§8.3 / §11 禁令 10）")
+        return self.append_checked(
+            {"trial_id": f"holdout:{hypothesis_id}",
+             "hypothesis_id": hypothesis_id, "stage": "S5",
+             "config_hash": "-", "status": "holdout_unlocked"}, _check)
+
+    def record_evidence(self, *, trial_id: str, hypothesis_id: str,
+                        stage: str, kind: str, path: str,
+                        content_hash: str) -> dict:
+        """证据工件登记：config_hash = 工件内容 blake3。闸门核验时重算
+        文件哈希对照本行——事后改写证据文件必被检出。"""
+        return self.append(
+            {"trial_id": f"evidence:{kind}:{trial_id}",
+             "hypothesis_id": hypothesis_id, "stage": stage,
+             "config_hash": content_hash, "status": "evidence",
+             "evidence_kind": kind, "evidence_path": path})
+
+    def evidence_entry(self, trial_id: str, stage: str, kind: str) -> dict | None:
+        """该 trial 在该阶段的最新证据行（同 trial 重跑证据以最后一条为准）。"""
+        out = None
+        for e in self.entries():
+            if (e["status"] == "evidence"
+                    and e["trial_id"] == f"evidence:{kind}:{trial_id}"
+                    and e["stage"] == stage
+                    and e.get("evidence_kind") == kind):
+                out = e
+        return out
 
     def _write_head(self, digest: str) -> None:
         tmp = self.head_path.with_suffix(".tmp")

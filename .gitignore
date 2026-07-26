@@ -17,6 +17,9 @@ data/personal/*
 runs/*
 !runs/.gitkeep
 
+# CI 侧 ledger 外部锚（actions/cache 工作目录，本地不产生）
+.ci-ledger-anchor/
+
 # macOS
 .DS_Store
 

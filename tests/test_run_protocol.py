@@ -85,7 +85,12 @@ def _register(led: TrialLedger, trial="T-1", cfg=CFG) -> None:
 
 
 def _ledger(tmp_path: Path) -> TrialLedger:
+    """M5 契约同步（run-1.4.0）：S3 run 需要 hypothesis 状态 s2 +
+    同 trial 向量化筛选证据（m5-backlog 1）——夹具随契约播种前置。"""
+    from helpers_m5 import seed_status, seed_vector_evidence
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s2")
+    seed_vector_evidence(led, tmp_path / "runs", "T-1", "H-001")
     _register(led)
     return led
 
@@ -133,8 +138,13 @@ def test_gate_context_cannot_be_constructed_directly(tmp_path):
 
 
 def test_unregistered_and_wrong_binding_rejected(tmp_path):
+    # M5 契约同步：闸门（状态/证据）先于登记检查——播种前置后
+    # 未登记仍必须被拒（铁律 4 断言不变）
+    from helpers_m5 import seed_status, seed_vector_evidence
     repo = _git_repo(tmp_path)
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s2")
+    seed_vector_evidence(led, tmp_path / "runs", "T-1", "H-001")
     with pytest.raises(RunRejected, match="未登记"):
         _start(repo, tmp_path / "runs", led)
     _register(led)
@@ -308,9 +318,13 @@ def _run_cfg(strategy_name: str):
 
 def test_run_backtest_end_to_end(tmp_path, monkeypatch):
     from engine.backtest.run import run_backtest
+    from helpers_m5 import seed_status, seed_vector_evidence
     repo, part = _make_repo_with_data(tmp_path)
     cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    # M5 契约同步：S3 前置（状态 s2 + 向量化证据）
+    seed_status(led, "H-001", "s2")
+    seed_vector_evidence(led, tmp_path / "runs", "T-9", "H-001")
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
@@ -335,9 +349,12 @@ def test_run_backtest_rejects_tampered_partition(tmp_path, monkeypatch):
     """分区文件被改动（与 manifest 哈希不符）→ 拒绝运行——ticks 真实来源
     由 manifest 绑定（Codex 三审 2026-07-25）。"""
     from engine.backtest.run import run_backtest
+    from helpers_m5 import seed_status, seed_vector_evidence
     repo, part = _make_repo_with_data(tmp_path)
     cfg = _run_cfg(_install_strategy(repo, monkeypatch))
     led = TrialLedger(tmp_path / "ledger" / "trials.jsonl")
+    seed_status(led, "H-001", "s2")                    # M5 契约同步
+    seed_vector_evidence(led, tmp_path / "runs", "T-9", "H-001")
     led.append({"trial_id": "T-9", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})
@@ -399,8 +416,10 @@ def test_fake_parquet_rejected_at_commit(tmp_path):
 
 
 def test_stage_whitelist(tmp_path):
+    # M5 契约同步：字符串集合白名单升级为状态机查询（m5-backlog 1），
+    # 断言语义不变（S8 不产生 run 产物）、报错措辞随契约更新
     repo, led, runs = _git_repo(tmp_path), _ledger(tmp_path), tmp_path / "runs"
-    with pytest.raises(RunRejected, match="不是回测阶段"):
+    with pytest.raises(RunRejected, match="不产生 run 产物"):
         _start(repo, runs, led, stage="S8")
 
 
@@ -486,12 +505,15 @@ def test_cli_run_and_replay_with_in_repo_ledger(tmp_path, monkeypatch):
     """真实生产布局端到端：ledger 在仓库内 + 官方 CLI run + replay --verify。
     复现并封死 A′ 第 1 项：消费登记写 ledger 不得把 run 判为 dirty。"""
     from engine import cli
+    from helpers_m5 import seed_status, seed_vector_evidence
     repo, part = _make_repo_with_data(tmp_path)
     strategy_name = _install_strategy(repo, monkeypatch)
     cfg = _run_cfg(strategy_name)
     monkeypatch.setenv("CRUCIBLE_REPO_ROOT", str(repo))
 
     led = TrialLedger(repo / "ledger" / "trials.jsonl")   # 仓库内 ledger
+    seed_status(led, "H-001", "s2")                       # M5 契约同步
+    seed_vector_evidence(led, repo / "runs", "T-cli", "H-001")
     led.append({"trial_id": "T-cli", "hypothesis_id": "H-001", "stage": "S3",
                 "config_hash": config_hash(cfg.canonical()),
                 "status": "registered"})

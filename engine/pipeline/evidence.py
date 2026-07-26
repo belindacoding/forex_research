@@ -1,0 +1,77 @@
+"""引擎产证据工件（m5-backlog 第 1 项的 S3/S4 前置证据）。
+
+证据 = `runs/evidence/<hypothesis_id>/<kind>-<trial_id>.json`（runtime 独占
+路径）+ ledger `evidence` 行（config_hash = 文件内容 blake3）。闸门核验时
+重算文件哈希对照 ledger 行——证据文件被事后改写/伪造，要么哈希对不上，
+要么需要篡改哈希链（铁律 4 暴露）。
+
+两种 kind：
+- vector_screen   S3 前置：同 trial 的向量化筛选结论（vec 层版本、信号
+                  数、悲观成本参数、净期望）
+- paranoid        S4 前置：该策略在**子进程隔离**下的 paranoid 通过报告
+                  （绑定 git_sha 与 run config_hash——代码或配置一变即失效）
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from blake3 import blake3
+
+from engine.ledger import TrialLedger
+
+EVIDENCE_VERSION = "evd-1.0.0"
+
+KINDS = ("vector_screen", "paranoid")
+
+
+class EvidenceError(Exception):
+    pass
+
+
+def evidence_path(runs_dir: Path, hypothesis_id: str, kind: str,
+                  trial_id: str) -> Path:
+    return Path(runs_dir) / "evidence" / hypothesis_id / f"{kind}-{trial_id}.json"
+
+
+def write_evidence(*, runs_dir: Path, ledger: TrialLedger, trial_id: str,
+                   hypothesis_id: str, stage: str, kind: str,
+                   payload: dict) -> Path:
+    """落盘证据工件并登记 ledger evidence 行。payload 必须可规范化序列化。"""
+    if kind not in KINDS:
+        raise EvidenceError(f"未知证据类型 {kind!r}（支持 {KINDS}）")
+    from engine.backtest.run import canonical_json_bytes
+    doc = {"evidence_version": EVIDENCE_VERSION, "kind": kind,
+           "trial_id": trial_id, "hypothesis_id": hypothesis_id,
+           "stage": stage, **payload}
+    raw = canonical_json_bytes(doc) + b"\n"
+    p = evidence_path(runs_dir, hypothesis_id, kind, trial_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(raw)
+    ledger.record_evidence(
+        trial_id=trial_id, hypothesis_id=hypothesis_id, stage=stage,
+        kind=kind, path=str(p.relative_to(Path(runs_dir))),
+        content_hash=blake3(raw).hexdigest())
+    return p
+
+
+def load_verified_evidence(*, runs_dir: Path, ledger: TrialLedger,
+                           trial_id: str, stage: str, kind: str) -> dict:
+    """核验并读取证据：ledger 行存在 + 文件存在 + 内容哈希一致。
+    任一不满足抛 EvidenceError（fail-closed）。"""
+    row = ledger.evidence_entry(trial_id, stage, kind)
+    if row is None:
+        raise EvidenceError(
+            f"trial {trial_id!r} 在 {stage} 阶段没有 {kind} 证据登记")
+    p = Path(runs_dir) / row["evidence_path"]
+    if not p.is_file():
+        raise EvidenceError(f"证据文件缺失: {p}")
+    raw = p.read_bytes()
+    if blake3(raw).hexdigest() != row["config_hash"]:
+        raise EvidenceError(
+            f"证据文件 {p} 内容与 ledger 登记哈希不符——文件被改动")
+    doc = json.loads(raw)
+    if doc.get("trial_id") != trial_id or doc.get("kind") != kind:
+        raise EvidenceError(f"证据文件 {p} 身份字段与查询不符")
+    return doc

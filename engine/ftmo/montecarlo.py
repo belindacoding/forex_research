@@ -61,7 +61,14 @@ from engine.ftmo.simulator import (COL_FILLS, COL_POSITIONS, FTMO_SIM_VERSION,
                                    Passed, require_challenge_start, reset_grid,
                                    validate_account_path)
 
-FTMO_MC_VERSION = "ftmo-mc-1.3.0"   # 1.3.0: 槽资格 = Prague reset 区间与
+FTMO_MC_VERSION = "ftmo-mc-1.4.0"   # 1.4.0: DST 错位周剖面**槽长匹配放置**
+                                     # ——episode 只放进每日剖面跨度均落在
+                                     # 目标槽长内的位置（25h 布拉格日剖面
+                                     # 不再落 24h 槽直接报错，而是按槽长
+                                     # 匹配重抽块起点；重抽计数进 report，
+                                     # 无可行放置仍 fail-closed 报错）
+                                     # （M5，m5-backlog 4 第 2 项）
+                                     # 1.3.0: 槽资格 = Prague reset 区间与
                                      # open_intervals 相交（错位周的布拉格周日
                                      # 晚间是开市时段，weekday 过滤误杀；假日/
                                      # 维护窗/early-close 全走 MarketHours）；
@@ -187,6 +194,7 @@ class MonteCarloChallenge:
             [dt_to_utc_ms(wall_to_utc(x + timedelta(days=1), self._wall, self._tz)) - r
              for x, r in zip(slot_dates, self._slot_reset)], dtype=np.int64)
         self._report_cache: dict | None = None
+        self._slotlen_redraws = 0
 
     def _reset_ms(self, d: date) -> int:
         return dt_to_utc_ms(wall_to_utc(d, self._wall, self._tz))
@@ -262,20 +270,69 @@ class MonteCarloChallenge:
 
     # ---------- 重建 ----------
 
+    _MAX_PLACE_ATTEMPTS = 10_000   # 同一槽位连续重抽上限（超过 = 结构不相容）
+
+    def _episode_fits(self, ep: list[_DayProfile], pos: int) -> bool:
+        """episode 自槽 pos 起逐日放置时的结构匹配（mc-1.4.0）：
+        (a) 每日剖面跨度在对应槽长内（25h 剖面不落 24h 槽）；
+        (b) 每个成交事件重建后仍在开市时段（工作日正午剖面不落周日槽
+            ——周日纽约白天闭市，M4 四审的 is_open 契约在放置层前拉）。
+        超出槽日历的位置不判定（该日不会被 _build_path 消费；万一消费，
+        _build_path 的 fail-closed 兜底）。"""
+        for j, prof in enumerate(ep):
+            k = pos + j
+            if k >= self._slot_len.size:
+                return True
+            if int(prof.offs_ms[-1]) >= int(self._slot_len[k]):
+                return False
+            base = int(self._slot_reset[k])
+            for off in prof.offs_ms[prof.events]:
+                if not self._mh.is_open(base + int(off)):
+                    return False
+        return True
+
     def _sample_day_stream(self, rng: np.random.Generator,
                            ) -> tuple[list[_DayProfile], list[int]]:
-        """episode 级 block bootstrap → 展开为日剖面流 + episode 实例 id。"""
-        draws = sample_day_indices(rng, len(self._episodes),
-                                   self._n_days_needed,
-                                   self.config.block_len_mean_days)
+        """episode 级 stationary block bootstrap（几何块长、均匀起点、
+        环回）→ 展开为日剖面流 + episode 实例 id。
+
+        槽长匹配放置（mc-1.4.0）：episode 放不进当前位置（如 25h 布拉格
+        日剖面对 24h 槽）→ 结束当前块、重抽新块起点，重抽计数进
+        report。同一位置连抽 _MAX_PLACE_ATTEMPTS 次仍无可行 episode →
+        报错（与历史 DST 结构不相容，不静默；建议换 sim_start_date）。"""
+        p = 1.0 / self.config.block_len_mean_days
         days: list[_DayProfile] = []
         ep_ids: list[int] = []
-        for inst, e in enumerate(draws):
-            for prof in self._episodes[int(e)]:
-                days.append(prof)
-                ep_ids.append(inst)
-            if len(days) >= self._n_days_needed:
-                break
+        inst = 0
+        attempts_here = 0
+        while len(days) < self._n_days_needed:
+            start = int(rng.integers(0, len(self._episodes)))
+            length = int(rng.geometric(p))
+            placed_in_block = False
+            for off in range(length):
+                ep = self._episodes[(start + off) % len(self._episodes)]
+                if not self._episode_fits(ep, len(days)):
+                    if not placed_in_block:
+                        attempts_here += 1
+                        if attempts_here >= self._MAX_PLACE_ATTEMPTS:
+                            raise ValueError(
+                                f"槽 {self._slot_dates[min(len(days), len(self._slot_dates) - 1)]} "
+                                f"连续 {attempts_here} 次重抽无可放置 episode"
+                                "——历史剖面与目标槽结构不相容：剖面日长"
+                                "超出槽长（如 25h 剖面对 24h 槽），或成交"
+                                "事件重建后落在目标槽的闭市时段（DST 错位/"
+                                "假日结构）——拒绝静默截断/重放；请改用与"
+                                "历史同一 DST 结构的 sim_start_date")
+                    self._slotlen_redraws += 1
+                    break                      # 结束本块，重抽新块起点
+                for prof in ep:
+                    days.append(prof)
+                    ep_ids.append(inst)
+                inst += 1
+                placed_in_block = True
+                attempts_here = 0
+                if len(days) >= self._n_days_needed:
+                    break
         return days, ep_ids
 
     def _build_path(self, slot_lo: int, day_refs: list[_DayProfile]) -> pl.DataFrame:
@@ -292,6 +349,8 @@ class MonteCarloChallenge:
         for j, prof in enumerate(day_refs):
             k = slot_lo + j
             if int(prof.offs_ms[-1]) >= int(self._slot_len[k]):
+                # mc-1.4.0 起放置由 _sample_day_stream 槽长匹配保证，
+                # 此处仅作 fail-closed 兜底（不可达即为不变式）
                 raise ValueError(
                     "日剖面超出槽长（历史日与目标槽日历日长度不同，如 DST "
                     "跳变周日剖面落入 23/24h 槽）——拒绝静默截断")
@@ -329,6 +388,7 @@ class MonteCarloChallenge:
         cfg = self.config
         rng = np.random.Generator(np.random.PCG64(cfg.seed))
         phases = self.ruleset.phases
+        self._slotlen_redraws = 0     # 槽长匹配的块重抽计数（mc-1.4.0）
 
         stats = {p.name: {"n_simulated": 0, "passed": 0, "breached": {},
                           "incomplete": 0, "days_to_pass": []} for p in phases}
@@ -420,6 +480,8 @@ class MonteCarloChallenge:
                        "phase_chaining": "sequential"},
             "calendar": {
                 "slot_policy": "market_open_interval_overlap",
+                "slot_length_matching": "profile_span_within_slot",   # mc-1.4.0
+                "slotlen_block_redraws": int(self._slotlen_redraws),
                 "market_tz": str(self._mh.tz),
                 "dropped_null_nontradable_days": int(self._dropped_null_days),
                 "right_censored_episode_days": int(self._censored_episode_days)},

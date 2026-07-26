@@ -22,6 +22,23 @@ jobs:
         # 永远不执行（M4 四审 2026-07-26）
         run: uv run python tools/check_rulesets.py rulesets/ --github
       - run: make check
+      - name: 恢复 ledger 外部锚（CI 侧 cache，仓库文件之外）
+        # 本地整套伪造 {trials.jsonl, .head} 过得了本地校验，过不了
+        # 「上次 CI 见过的链尾」对账（m5-backlog 3）。restore-keys 前缀
+        # 命中最近一次锚。
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-ledger-anchor
+          key: ledger-anchor-${{ github.run_id }}
+          restore-keys: |
+            ledger-anchor-
+      - name: Ledger 外部锚对账
+        run: uv run python tools/ledger_anchor.py --anchor .ci-ledger-anchor/anchor.json --github
+      - name: 保存推进后的锚（仅对账通过时——失败不得污染锚）
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-ledger-anchor
+          key: ledger-anchor-${{ github.run_id }}
 
   protected-paths:
     if: github.event_name == 'pull_request'

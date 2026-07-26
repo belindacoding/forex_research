@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
 from engine.backtest.intents import Intent
@@ -81,6 +81,10 @@ class BarContext:
     account: AccountSnapshot
     session: SessionFlags
     events: Mapping[str, float]
+    # M5：宏观特征（runner 从 raw 按 available_at ≤ bar_ts 统一重建，
+    # §7.4）。策略只能看到发布时点之前已可得的值——修订值不可见；
+    # 特征尚无可得值时键不存在
+    features: Mapping[str, float] = field(default_factory=dict)
 
 
 class Strategy(Protocol):

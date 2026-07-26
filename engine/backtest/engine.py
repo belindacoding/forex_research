@@ -34,7 +34,12 @@ from engine.backtest.strategy import (
 )
 from engine.clock.loader import SymbolClock
 
-ENGINE_VERSION = "eng-1.4.0"   # 1.4.0: account_events 增分钟内 equity 新低行
+ENGINE_VERSION = "eng-1.5.0"   # 1.5.0: M5——swap 计提行（纯计提也落行，
+                                # 粒度承诺收紧）、account_events 逐 tick
+                                # 粒度选项（config 声明）、宏观特征 as-of
+                                # 注入 ctx.features（available_at ≤ bar_ts，
+                                # §7.4；策略无 raw 数据入口）
+                                # 1.4.0: account_events 增分钟内 equity 新低行
                                 # （行间下包络）——bar 行 + 事件行会漏掉分钟内
                                 # 探底回升，喂 FTMO 模拟器得 Incomplete 而真实
                                 # 应 Breached；段内任意下阈值的首次越线时刻都
@@ -103,7 +108,8 @@ class BacktestEngine:
     def __init__(self, *, symbol: str, executor: TickExecutor,
                  account: AccountConfig, clock: SymbolClock,
                  timeframe_ms: int = 60_000, hist_len: int = 500,
-                 vol_window: int = 20) -> None:
+                 vol_window: int = 20, feature_series: dict | None = None,
+                 account_events_granularity: str = "events") -> None:
         self.symbol = symbol
         self.executor = executor
         self.account = account
@@ -111,6 +117,24 @@ class BacktestEngine:
         self.tf = timeframe_ms
         self.hist_len = hist_len
         self.vol_window = vol_window   # σ 估计窗口（bar 数）；进 config hash
+        # 宏观特征 as-of 序列：name → (available_at 升序 int64 数组, 值数组)。
+        # 由 runner 从 raw 统一重建（§7.4）；引擎只做 available_at ≤ bar_ts
+        # 的查表——策略侧拿不到未来修订值
+        self.feature_series = feature_series or {}
+        if account_events_granularity not in ("events", "tick"):
+            raise EngineError(
+                f"account_events_granularity 必须是 events|tick: "
+                f"{account_events_granularity!r}")
+        self.acct_tick_granularity = account_events_granularity == "tick"
+
+    def _features_at(self, ts_ms: int) -> dict[str, float]:
+        import numpy as np
+        out = {}
+        for name, (avail, vals) in self.feature_series.items():
+            i = int(np.searchsorted(avail, ts_ms, side="right")) - 1
+            if i >= 0:
+                out[name] = float(vals[i])
+        return out
 
     def _sigma_ticks(self, hist: HistoryView) -> float:
         """滑点模型的波动率输入：最近 vol_window 根已收盘 bar 的
@@ -194,6 +218,7 @@ class BacktestEngine:
         prev_opens = 0
         prev_realized = 0.0
         prev_pos_n = 0
+        prev_accrued = 0.0   # swap 计提水位（M5：纯计提也落行）
 
         last_tick: Tick | None = None
         for tick in ticks:
@@ -222,6 +247,7 @@ class BacktestEngine:
                     account=acct,
                     session=self.clock.sessions.flags(closed.ts_close_ms),
                     events=self.clock.events.flags(closed.ts_close_ms),
+                    features=self._features_at(closed.ts_close_ms),
                 )
                 intents, state = strategy.on_bar(ctx, state)
                 # decided_at = 收盘边界-1ms：执行器按"严格大于"激活，
@@ -235,26 +261,31 @@ class BacktestEngine:
                                len(self.executor.positions))
             self.executor.on_tick(tick)
             # 成交事件行：本 tick 发生 accepted open / 平仓（含部分平仓）
-            # 时在**真实成交时刻**落 post-event 行——纯 swap 计提不落行
-            # （分钟 bar 行已覆盖，粒度收紧属 M5）
+            # 或 swap 计提（M5：纯计提也是账户经济事件，落行使 FTMO
+            # 模拟器看到计提时刻本身，而非等到下一条分钟行）时在
+            # **真实事件时刻**落 post-event 行
             opens_now = self.executor.open_fills_total
             realized_now = self.executor.realized_net_usd
             pos_n = len(self.executor.positions)
+            accrued_now = sum(p.swap_accrued_usd
+                              for p in self.executor.positions.values())
             if (opens_now != prev_opens or realized_now != prev_realized
-                    or pos_n != prev_pos_n):
+                    or pos_n != prev_pos_n or accrued_now != prev_accrued):
                 bal_m, eq_m = self._account_state_at_tick(tick)
                 account_append(tick.ts_utc_ms, bal_m, eq_m,
                                opens_now - prev_opens, pos_n)
-                prev_opens, prev_realized, prev_pos_n = (
-                    opens_now, realized_now, pos_n)
+                prev_opens, prev_realized, prev_pos_n, prev_accrued = (
+                    opens_now, realized_now, pos_n, accrued_now)
             elif self.executor.positions:
                 # 分钟内 equity 严格新低行：无成交的 tick 若探出上一行
                 # 以来的新低必须落行——bar 行 + 事件行会漏掉分钟内探底
                 # 回升，真实 Breached 被判 Incomplete（M4 四审复现）。
                 # 段内首次跌破任意阈值的 tick 必然是段内严格新低，故
-                # 该压缩对下阈值判定无损；持平/回升的 tick 不落行
+                # 该压缩对下阈值判定无损；持平/回升的 tick 不落行。
+                # M5 逐 tick 粒度：持仓期间每 tick 落行（行数/性能代价
+                # 见 tools/bench_engine.py，config 显式选择才启用）
                 bal_m, eq_m = self._account_state_at_tick(tick)
-                if eq_m < min_eq_since_row:
+                if self.acct_tick_granularity or eq_m < min_eq_since_row:
                     account_append(tick.ts_utc_ms, bal_m, eq_m, 0, pos_n)
 
         # 终态行：最后一个 tick 上的成交（如恰在末 tick 的平仓）必须反映
