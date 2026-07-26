@@ -105,35 +105,59 @@ class TickExecutor:
         self.cost = cost
         self.risk = risk
         self.account = account
-        self.sigma_ticks = sigma_ticks   # 滑点模型的波动率输入（引擎循环接管后逐 bar 更新）
+        self.sigma_ticks = sigma_ticks   # 滑点模型的波动率输入（引擎循环逐 bar 更新）
         self.q = Quantizer(spec.tick_size, spec.lot_step)
+        self.reset()
+
+    # ---------- 增量接口（引擎主循环使用） ----------
+
+    def reset(self) -> None:
+        self._res = ExecResult()
+        self._positions: dict[str, Position] = {}
+        self._queue: list[ScheduledIntent] = []
+        self._seq = 0
         self._realized_net_usd = 0.0     # 已实现净盈亏（含佣金与 swap）
 
-    # ---------- 主循环 ----------
+    def schedule(self, intents: list[Intent], decided_at_ms: int) -> None:
+        """登记一批 Intent（bar 收盘决策）。要求按时间顺序调用。"""
+        for it in intents:
+            self._queue.append(ScheduledIntent(decided_at_ms, it))
+
+    def on_tick(self, tick: Tick) -> None:
+        # 1) 已有持仓的 SL/TP（登记顺序）
+        for tag in list(self._positions):
+            pos = self._positions[tag]
+            exit_ = self._check_sl_tp(pos, tick)
+            if exit_ is not None:
+                self._close_position(self._res, self._positions, pos,
+                                     pos.steps, tick, exit_)
+        # 2) 激活到期 Intent（决策时刻严格早于当前 tick）
+        while self._queue and self._queue[0].decided_at_ms < tick.ts_utc_ms:
+            item = self._queue.pop(0)
+            self._seq = self._apply_intent(self._res, self._positions,
+                                           item.intent, tick, self._seq)
+
+    @property
+    def positions(self) -> dict[str, Position]:
+        return self._positions
+
+    @property
+    def realized_net_usd(self) -> float:
+        return self._realized_net_usd
+
+    def result(self) -> ExecResult:
+        self._res.open_positions = list(self._positions.values())
+        return self._res
+
+    # ---------- 批量接口（合成测试用，语义与增量一致） ----------
 
     def run(self, ticks: Iterable[Tick], scheduled: list[ScheduledIntent]) -> ExecResult:
+        self.reset()
         pending = sorted(enumerate(scheduled), key=lambda x: (x[1].decided_at_ms, x[0]))
-        queue = [s for _, s in pending]
-        res = ExecResult()
-        positions: dict[str, Position] = {}
-        seq = 0
-        self._realized_net_usd = 0.0
-
+        self._queue = [s for _, s in pending]
         for tick in ticks:
-            # 1) 已有持仓的 SL/TP（登记顺序）
-            for tag in list(positions):
-                pos = positions[tag]
-                exit_ = self._check_sl_tp(pos, tick)
-                if exit_ is not None:
-                    self._close_position(res, positions, pos, pos.steps, tick, exit_)
-
-            # 2) 激活到期 Intent（决策时刻严格早于当前 tick）
-            while queue and queue[0].decided_at_ms < tick.ts_utc_ms:
-                item = queue.pop(0)
-                seq = self._apply_intent(res, positions, item.intent, tick, seq)
-
-        res.open_positions = list(positions.values())
-        return res
+            self.on_tick(tick)
+        return self.result()
 
     # ---------- SL/TP ----------
 
